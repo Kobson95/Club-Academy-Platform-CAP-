@@ -1,9 +1,29 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Activity, BookOpen, ChevronRight, ClipboardCheck, Download, Plus, Settings, Trophy, Users } from "lucide-react";
+import {
+  Activity,
+  ChevronRight,
+  Download,
+  HeartPulse,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import {
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
+  ResponsiveContainer,
+} from "recharts";
 import { TrainingBuilder } from "./TrainingBuilder";
-import { getPlayerGrowthScore, getPlayerMinutesPercentage } from "@/lib/store";
+import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
+import {
+  exportTrainingSheet,
+  getPlayerGrowthScore,
+  getPlayerMinutesPercentage,
+} from "@/lib/store";
 import {
   AcademyState,
   AgeGroup,
@@ -13,10 +33,27 @@ import {
   TrainingBlock,
 } from "@/lib/types";
 
+type TrainerSection =
+  | "dashboard"
+  | "attendance"
+  | "trainings"
+  | "match"
+  | "pop"
+  | "medical";
+
+type FilterStatus = "all" | "present" | "injury" | "school_sick";
+
 interface Props {
   state: AcademyState;
   lockedTeamId?: AgeGroup;
-  onAttendanceChange: (trainingId: string, playerId: string, status: AttendanceStatus, rpe: number) => void;
+  activeTab?: TrainerSection;
+  onTabChange?: (tab: TrainerSection) => void;
+  onAttendanceChange: (
+    trainingId: string,
+    playerId: string,
+    status: AttendanceStatus,
+    rpe: number
+  ) => void;
   onCreateTraining: (input: {
     teamId: AgeGroup;
     title: string;
@@ -36,52 +73,120 @@ interface Props {
     goalScorerId?: string,
     assistProviderId?: string
   ) => void;
-  onAddEvaluation: (playerId: string, evalInput: Omit<PlayerEvaluation, "id" | "date">) => void;
+  onAddEvaluation: (
+    playerId: string,
+    evalInput: Omit<PlayerEvaluation, "id" | "date">
+  ) => void;
 }
 
-type Tab = "attendance" | "trainings" | "match" | "pop";
-
-const POSITION_COLORS = {
+const POSITION_COLORS: Record<string, string> = {
   GK: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900",
   DEF: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700",
   MID: "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900",
   FWD: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900",
 };
 
+const AVATAR_COLORS: Record<string, string> = {
+  GK: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
+  DEF: "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200",
+  MID: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200",
+  FWD: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200",
+};
+
+const SECTION_LABELS: Record<TrainerSection, string> = {
+  dashboard: "Dashboard",
+  attendance: "Aanwezigheid & Belasting",
+  trainings: "Trainingsplanner & VV",
+  match: "Wedstrijden & Minuten",
+  pop: "POP Evaluaties",
+  medical: "Medisch & Kinesitherapie",
+};
+
 export function TrainerView({
   state,
   lockedTeamId,
+  activeTab,
+  onTabChange,
   onAttendanceChange,
   onCreateTraining,
   onLogMatch,
   onAddEvaluation,
 }: Props) {
   const [teamId, setTeamId] = useState<AgeGroup>(lockedTeamId ?? "U15");
-  const [tab, setTab] = useState<Tab>("attendance");
+  const [localTab, setLocalTab] = useState<TrainerSection>("attendance");
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterStatus, setFilterStatus] = useState<"all" | "present" | "injury" | "school_sick">("all");
+  const [filterStatus, setFilterStatus] = useState<FilterStatus>("all");
+  const [savedBanner, setSavedBanner] = useState(false);
 
-  const team = state.teams.find((t) => t.id === teamId)!;
-  const players = useMemo(() => state.players.filter((p) => p.teamId === teamId), [state.players, teamId]);
+  const tab: TrainerSection = activeTab ?? localTab;
+  const setTab = (next: TrainerSection) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
+
+  const team = state.teams.find((t) => t.id === teamId) ?? state.teams[0];
+  const players = useMemo(
+    () => state.players.filter((p) => p.teamId === team.id),
+    [state.players, team.id]
+  );
   const teamTrainings = useMemo(
-    () => state.trainings.filter((t) => t.teamId === teamId),
-    [state.trainings, teamId]
+    () => state.trainings.filter((t) => t.teamId === team.id),
+    [state.trainings, team.id]
   );
   const activeTraining = teamTrainings[0];
 
-  const presentCount = activeTraining
-    ? activeTraining.records.filter((r) => r.status === "present").length
-    : 0;
+  const presentRecords = activeTraining
+    ? activeTraining.records.filter((r) => r.status === "present")
+    : [];
+  const presentCount = presentRecords.length;
+  const attendancePct =
+    players.length > 0 ? Math.round((presentCount / players.length) * 100) : 0;
+  const avgRpe =
+    presentRecords.length > 0
+      ? (
+          presentRecords.reduce((sum, r) => sum + r.rpe, 0) /
+          presentRecords.length
+        ).toFixed(1)
+      : "—";
+
+  const injuredPlayers = useMemo(() => {
+    return players.filter((p) => {
+      const rec = activeTraining?.records.find((r) => r.playerId === p.id);
+      return Boolean(p.injuryNote) || rec?.status === "injury";
+    });
+  }, [players, activeTraining]);
+
+  const categoryThemes = useMemo(
+    () => getThemesForCategory(team.id),
+    [team.id]
+  );
+  const coveredThemeIds = useMemo(
+    () => new Set(teamTrainings.flatMap((t) => t.themeIds)),
+    [teamTrainings]
+  );
+  const coveredCount = categoryThemes.filter((th) =>
+    coveredThemeIds.has(th.id)
+  ).length;
+  const themeCoveragePct = Math.round(
+    (coveredCount / Math.max(1, categoryThemes.length)) * 100
+  );
+  const activeThemes = activeTraining
+    ? RBFA_THEMES.filter((t) => activeTraining.themeIds.includes(t.id))
+    : [];
 
   const filteredPlayers = useMemo(() => {
     return players.filter((p) => {
-      const matchSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchSearch = p.name
+        .toLowerCase()
+        .includes(searchQuery.trim().toLowerCase());
       if (!matchSearch) return false;
 
       const rec = activeTraining?.records.find((r) => r.playerId === p.id);
       if (filterStatus === "present") return rec?.status === "present";
-      if (filterStatus === "injury") return rec?.status === "injury";
-      if (filterStatus === "school_sick") return rec?.status === "school" || rec?.status === "sick";
+      if (filterStatus === "injury")
+        return Boolean(p.injuryNote) || rec?.status === "injury";
+      if (filterStatus === "school_sick")
+        return rec?.status === "school" || rec?.status === "sick";
       return true;
     });
   }, [players, searchQuery, filterStatus, activeTraining]);
@@ -90,15 +195,21 @@ export function TrainerView({
   const [opponent, setOpponent] = useState("");
   const [scoreFor, setScoreFor] = useState(2);
   const [scoreAgainst, setScoreAgainst] = useState(1);
-  const [starterIds, setStarterIds] = useState<string[]>(() => players.slice(0, 11).map((p) => p.id));
+  const [starterIds, setStarterIds] = useState<string[]>(() =>
+    players.slice(0, 11).map((p) => p.id)
+  );
   const [goalScorerId, setGoalScorerId] = useState("");
   const [assistProviderId, setAssistProviderId] = useState("");
   const [matchSavedMsg, setMatchSavedMsg] = useState(false);
 
   // POP state
-  const [selectedPlayerId, setSelectedPlayerId] = useState(() => players[0]?.id ?? "");
-  const activePlayer = players.find((p) => p.id === selectedPlayerId) ?? players[0];
-  const latestEval = activePlayer?.evaluations[activePlayer.evaluations.length - 1];
+  const [selectedPlayerId, setSelectedPlayerId] = useState(
+    () => players[0]?.id ?? ""
+  );
+  const activePlayer =
+    players.find((p) => p.id === selectedPlayerId) ?? players[0];
+  const latestEval =
+    activePlayer?.evaluations[activePlayer.evaluations.length - 1];
   const [tech, setTech] = useState(latestEval?.technical ?? 3);
   const [tac, setTac] = useState(latestEval?.tactical ?? 3);
   const [phy, setPhy] = useState(latestEval?.physical ?? 3);
@@ -106,305 +217,950 @@ export function TrainerView({
   const [focusPoint, setFocusPoint] = useState(latestEval?.focusPoint ?? "");
   const [evalSavedMsg, setEvalSavedMsg] = useState(false);
 
-  const handleRpeColor = (val: number, active: boolean) => {
-    if (!active) return "bg-slate-50 dark:bg-slate-800 text-slate-400 dark:text-slate-500 hover:bg-slate-100";
-    if (val <= 4) return "bg-emerald-500 text-white font-bold ring-2 ring-emerald-300";
-    if (val <= 6) return "bg-[#10B981] text-[#0F172A] font-bold ring-2 ring-emerald-400";
-    if (val <= 7) return "bg-amber-500 text-slate-950 font-bold ring-2 ring-amber-300";
-    if (val <= 8) return "bg-orange-500 text-white font-bold ring-2 ring-orange-300";
-    return "bg-rose-600 text-white font-bold ring-2 ring-rose-400";
+  const handleTeamSwitch = (nextTeam: AgeGroup) => {
+    setTeamId(nextTeam);
+    setFilterStatus("all");
+    setSearchQuery("");
+    const nextPlayers = state.players.filter((p) => p.teamId === nextTeam);
+    setStarterIds(nextPlayers.slice(0, 11).map((p) => p.id));
+    setGoalScorerId("");
+    setAssistProviderId("");
+    const first = nextPlayers[0];
+    if (first) {
+      setSelectedPlayerId(first.id);
+      const last = first.evaluations[first.evaluations.length - 1];
+      if (last) {
+        setTech(last.technical);
+        setTac(last.tactical);
+        setPhy(last.physical);
+        setMen(last.mental);
+        setFocusPoint(last.focusPoint);
+      }
+    }
   };
 
-  const handleSaveEvaluation = () => {
-    if (!activePlayer) return;
-    onAddEvaluation(activePlayer.id, {
-      technical: tech,
-      tactical: tac,
-      physical: phy,
-      mental: men,
-      focusPoint: focusPoint.trim() || "Positiespel onder druk",
-    });
-    setEvalSavedMsg(true);
-    setTimeout(() => setEvalSavedMsg(false), 2500);
+  const selectPlayer = (id: string) => {
+    setSelectedPlayerId(id);
+    const found = players.find((pl) => pl.id === id);
+    const last = found?.evaluations[found.evaluations.length - 1];
+    if (last) {
+      setTech(last.technical);
+      setTac(last.tactical);
+      setPhy(last.physical);
+      setMen(last.mental);
+      setFocusPoint(last.focusPoint);
+    }
   };
+
+  const handleRpeColor = (val: number, active: boolean, passed: boolean) => {
+    if (active) {
+      if (val <= 6) return "bg-[#059669] text-white font-bold shadow-sm";
+      if (val === 7) return "bg-[#D97706] text-white font-bold shadow-sm";
+      return "bg-[#E11D48] text-white font-bold shadow-sm";
+    }
+    if (passed) {
+      if (val <= 4) return "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300";
+      if (val <= 6) return "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200";
+      if (val === 7) return "bg-amber-100/80 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200";
+      return "bg-rose-100/80 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200";
+    }
+    return "bg-slate-50 dark:bg-slate-800/70 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200/70 dark:border-slate-700/60";
+  };
+
+  const radarData = [
+    { pillar: "Technisch", score: tech },
+    { pillar: "Tactisch", score: tac },
+    { pillar: "Fysiek", score: phy },
+    { pillar: "Mentaal", score: men },
+  ];
+
+  const topGrowthPlayers = useMemo(() => {
+    return [...players]
+      .map((p) => ({ player: p, growth: getPlayerGrowthScore(p) }))
+      .sort((a, b) => b.growth - a.growth)
+      .slice(0, 5);
+  }, [players]);
 
   return (
     <div className="space-y-6">
       {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-[11px] font-semibold text-[#10B981] uppercase tracking-wider">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
             <span>Teams</span>
             <ChevronRight className="w-3 h-3 text-slate-400" />
-            <span>{team.id} IP</span>
+            <span>{team.name}</span>
             <ChevronRight className="w-3 h-3 text-slate-400" />
-            <span>Aanwezigheid &amp; Belasting</span>
+            <span>{SECTION_LABELS[tab]}</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
-            Training #38: {activeTraining?.title || "Opbouw & Omschakeling"}
+            {tab === "attendance" && activeTraining
+              ? activeTraining.title
+              : `${team.name} — ${SECTION_LABELS[tab]}`}
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Vrijdag 18 dec 2026 · 18:30 - 20:00 · Veld 3 (Kunstgras) · 7°C ·{" "}
-            <span className="font-semibold text-indigo-600 dark:text-indigo-400">[B+1] Opbouw &amp; [O-1] Gegenpressing</span>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>Coach {team.coachName}</span>
+            <span>·</span>
+            <span>{players.length} spelers</span>
+            <span>·</span>
+            <span>{team.seasonMatchesPlayed} wedstrijden</span>
+            {activeTraining && (
+              <>
+                <span>·</span>
+                <span>Laatste sessie: {activeTraining.date}</span>
+              </>
+            )}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab("trainings")}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50"
-          >
-            Sessie wijzigen
-          </button>
-          <button
-            type="button"
-            onClick={() => activeTraining && onCreateTraining({ ...activeTraining, title: "Export" })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50"
-          >
-            <Download className="w-3.5 h-3.5" /> Download Fiche (PDF)
-          </button>
-          <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-bold">
-            Aanwezigheid: {presentCount} / {players.length} ({Math.round((presentCount / players.length) * 100)}%)
-          </span>
-          <button
-            type="button"
-            className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold"
-          >
-            ✓ Opslaan &amp; Afronden
-          </button>
-        </div>
-      </div>
-
-      {/* Tijdlijn Trainingsblokken */}
-      <div className="glass-card p-3.5 flex flex-wrap items-center gap-4 text-xs font-medium text-slate-500 overflow-x-auto">
-        <div className="flex items-center gap-2 text-slate-900 dark:text-white shrink-0">
-          <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-          <strong>18:30</strong> Opwarming (15m)
-        </div>
-        <span className="text-slate-300">→</span>
-        <div className="flex items-center gap-2 shrink-0">
-          <strong>18:45</strong> Kern 1: Rondo 5v2 (25m)
-        </div>
-        <span className="text-slate-300">→</span>
-        <div className="flex items-center gap-2 shrink-0">
-          <strong>19:10</strong> Kern 2: Positiespel 6v6+2 (25m)
-        </div>
-        <span className="text-slate-300">→</span>
-        <div className="flex items-center gap-2 shrink-0">
-          <strong>19:35</strong> Partij 8v8 (25m)
-        </div>
-      </div>
-
-      {/* KPI Kaarten */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="glass-card p-4 border-t-2 border-t-emerald-500">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Opkomst →</div>
-          <div className="text-2xl font-bold mt-1.5 tabular-nums">{Math.round((presentCount / players.length) * 100)}%</div>
-          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">Doel: &gt;90% · {presentCount} aanwezig</div>
-        </div>
-
-        <div className="glass-card p-4 border-t-2 border-t-sky-500">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Gemiddelde RPE →</div>
-          <div className="text-2xl font-bold mt-1.5 tabular-nums">6.4 / 10</div>
-          <div className="text-[11px] text-sky-600 dark:text-sky-400 mt-1">Normale aerobe belasting</div>
-        </div>
-
-        <div className="glass-card p-4 border-t-2 border-t-rose-500">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Blessures &amp; RTP →</div>
-          <div className="text-2xl font-bold mt-1.5 tabular-nums">1 speler</div>
-          <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">Quinten Smets (Hamstring - RTP)</div>
-        </div>
-
-        <div className="glass-card p-4 border-t-2 border-t-amber-500">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">VV / RBFA Leerlijn →</div>
-          <div className="text-2xl font-bold mt-1.5 tabular-nums">60%</div>
-          <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">3/5 Thema&apos;s: [B+] Opbouw &amp; [O-] Omschakeling</div>
-        </div>
-      </div>
-
-      {/* Hoofdsectie */}
-      <div className="glass-card overflow-hidden">
-        {/* Toolbar */}
-        <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1">
-            <span className="font-bold text-sm text-slate-800 dark:text-white">Sperslijst · Belasting &amp; RPE</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
-              {[
-                { id: "all", label: `Alle spelers (${players.length})` },
-                { id: "present", label: `Aanwezig (${presentCount})` },
-                { id: "injury", label: `Blessure (${players.filter((p) => p.injuryNote).length})` },
-                { id: "school_sick", label: "Ziek / School" },
-              ].map((opt) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {!lockedTeamId && (
+            <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-0.5 shadow-sm">
+              {(["U13", "U15", "U17"] as AgeGroup[]).map((g) => (
                 <button
-                  key={opt.id}
+                  key={g}
                   type="button"
-                  onClick={() => setFilterStatus(opt.id as any)}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
-                    filterStatus === opt.id
-                      ? "bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs"
-                      : "text-slate-500 hover:text-slate-700"
+                  onClick={() => handleTeamSwitch(g)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition ${
+                    team.id === g
+                      ? "bg-[#0F172A] text-white"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
-                  {opt.label}
+                  {g}
                 </button>
               ))}
             </div>
+          )}
 
-            <input
-              type="text"
-              placeholder="Zoek speler..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs focus:ring-2 focus:ring-[#10B981]"
-            />
-          </div>
-        </div>
-
-        {/* Tabel */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead>
-              <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50/50 dark:bg-slate-900/30">
-                <th className="py-3 px-4">Speler</th>
-                <th className="py-3 px-3">Positie</th>
-                <th className="py-3 px-3">Status</th>
-                <th className="py-3 px-4">RPE Belasting (1-10)</th>
-                <th className="py-3 px-4">Seizoensminuten (min. 50%)</th>
-                <th className="py-3 px-4">Werkpunt / Focus</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-              {filteredPlayers.map((p) => {
-                const rec = activeTraining?.records.find((r) => r.playerId === p.id) ?? {
-                  playerId: p.id,
-                  status: "present" as AttendanceStatus,
-                  rpe: 6,
-                };
-                const pct = getPlayerMinutesPercentage(state, p.id);
-                const isLow = pct < 50;
-
-                return (
-                  <tr key={p.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-900/20 transition-colors">
-                    {/* Naam */}
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 rounded-full bg-[#10B981]/10 text-[#10B981] flex items-center justify-center text-xs font-bold">
-                          {p.name.split(" ").map((n) => n[0]).slice(0, 2).join("")}
-                        </div>
-                        <div>
-                          <div className="font-semibold text-slate-900 dark:text-white text-[13px]">{p.name}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">#{p.jerseyNumber} · U15 IP</div>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Positie */}
-                    <td className="py-3 px-3">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${POSITION_COLORS[p.position]}`}>
-                        #{p.jerseyNumber} {p.position}
-                      </span>
-                    </td>
-
-                    {/* Status [A] [B] [Z] [S] */}
-                    <td className="py-3 px-3">
-                      <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/50 dark:border-slate-700/60">
-                        {(["present", "injury", "sick", "school"] as AttendanceStatus[]).map((st) => {
-                          const active = rec.status === st;
-                          const label = st === "present" ? "A" : st === "injury" ? "B" : st === "sick" ? "Z" : "S";
-                          let activeClass = "bg-[#10B981] text-[#0F172A]";
-                          if (st === "injury") activeClass = "bg-rose-600 text-white";
-                          if (st === "sick") activeClass = "bg-amber-500 text-slate-950";
-                          if (st === "school") activeClass = "bg-sky-600 text-white";
-
-                          return (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => onAttendanceChange(activeTraining.id, p.id, st, rec.rpe)}
-                              className={`w-6 h-6 rounded-md text-[10px] font-bold transition ${
-                                active ? activeClass : "text-slate-400 hover:text-slate-600"
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </td>
-
-                    {/* RPE 1-10 klikbare matrix */}
-                    <td className="py-3 px-4">
-                      {rec.status === "injury" ? (
-                        <span className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                          Hamstring (Kine · Return-to-play)
-                        </span>
-                      ) : rec.status === "school" ? (
-                        <span className="text-xs text-sky-600 dark:text-sky-400 font-medium">
-                          Schoolexamen (inhaal)
-                        </span>
-                      ) : (
-                        <div className="flex items-center gap-1">
-                          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
-                            <button
-                              key={num}
-                              type="button"
-                              onClick={() => onAttendanceChange(activeTraining.id, p.id, rec.status, num)}
-                              className={`w-5 h-5 rounded text-[10px] transition ${handleRpeColor(num, rec.rpe === num)}`}
-                            >
-                              {num}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Speelminuten % */}
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2 max-w-[160px]">
-                        <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${isLow ? "bg-amber-500" : "bg-[#10B981]"}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                          <div className="absolute left-[50%] top-0 w-0.5 h-full bg-slate-300 dark:bg-slate-600" />
-                        </div>
-                        <span className={`text-[11px] font-semibold tabular-nums shrink-0 ${isLow ? "text-amber-600" : "text-slate-500"}`}>
-                          {pct}%
-                        </span>
-                      </div>
-                    </td>
-
-                    {/* Focus */}
-                    <td className="py-3 px-4">
-                      <span className="text-xs text-slate-600 dark:text-slate-400">
-                        {p.evaluations[p.evaluations.length - 1]?.focusPoint || "Direct inspelen voorwaarts"}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Footer */}
-        <div className="p-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Real-time gesynchroniseerd met CAP Cloud (Vercel &amp; Supabase)</span>
-          </div>
-          <button
-            type="button"
-            className="px-4 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white font-bold"
-          >
-            Volgende: Training afronden &amp; rapporteren
-          </button>
+          {tab === "attendance" && activeTraining && (
+            <>
+              <button
+                type="button"
+                onClick={() => setTab("trainings")}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Sessie wijzigen
+              </button>
+              <button
+                type="button"
+                onClick={() => exportTrainingSheet(activeTraining, team.coachName)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Fiche
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedBanner(true);
+                  setTimeout(() => setSavedBanner(false), 2500);
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold"
+              >
+                {savedBanner ? "✓ Opgeslagen!" : "✓ Opslaan & Afronden"}
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {/* KPI Kaarten (altijd zichtbaar op Dashboard en Aanwezigheid) */}
+      {(tab === "dashboard" || tab === "attendance") && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="glass-card p-4 border-t-2 border-t-emerald-500">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              Opkomst
+            </div>
+            <div className="text-2xl font-bold mt-1.5 tabular-nums">
+              {attendancePct}%
+              <span className="text-xs font-normal text-slate-400 ml-1.5">
+                ({presentCount}/{players.length})
+              </span>
+            </div>
+            <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">
+              Doel: &gt;90% aanwezigheid
+            </div>
+          </div>
+
+          <div className="glass-card p-4 border-t-2 border-t-sky-500">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              Gemiddelde RPE
+            </div>
+            <div className="text-2xl font-bold mt-1.5 tabular-nums">
+              {avgRpe} <span className="text-sm font-normal text-slate-400">/ 10</span>
+            </div>
+            <div className="text-[11px] text-sky-700 dark:text-sky-400 mt-1">
+              {avgRpe === "—" ? "Geen aanwezigen" : "Gemiddelde trainingsbelasting"}
+            </div>
+          </div>
+
+          <div className="glass-card p-4 border-t-2 border-t-rose-500">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              Blessures &amp; RTP
+            </div>
+            <div className="text-2xl font-bold mt-1.5 tabular-nums">
+              {injuredPlayers.length}{" "}
+              {injuredPlayers.length === 1 ? "speler" : "spelers"}
+            </div>
+            <div className="text-[11px] text-rose-700 dark:text-rose-400 mt-1 truncate">
+              {injuredPlayers.length > 0
+                ? injuredPlayers.map((p) => p.name).join(", ")
+                : "Volledige kern fit"}
+            </div>
+          </div>
+
+          <div className="glass-card p-4 border-t-2 border-t-amber-500">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              VV / RBFA Leerlijn
+            </div>
+            <div className="text-2xl font-bold mt-1.5 tabular-nums">
+              {themeCoveragePct}%
+            </div>
+            <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
+              {coveredCount}/{categoryThemes.length} officiële thema&apos;s gedekt
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: DASHBOARD */}
+      {tab === "dashboard" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 glass-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-sm">Snelle acties ({team.name})</h2>
+              <span className="text-xs text-slate-400">
+                {teamTrainings.length} trainingen opgeslagen
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[
+                {
+                  target: "attendance" as TrainerSection,
+                  title: "Aanwezigheid & RPE invullen",
+                  desc: `${presentCount}/${players.length} aanwezig op laatste sessie`,
+                },
+                {
+                  target: "trainings" as TrainerSection,
+                  title: "Training & VV-thema's bouwen",
+                  desc: `${themeCoveragePct}% van leerlijn behandeld`,
+                },
+                {
+                  target: "match" as TrainerSection,
+                  title: "Wedstrijd & minuten loggen",
+                  desc: `${team.seasonMatchesPlayed} wedstrijden dit seizoen`,
+                },
+                {
+                  target: "pop" as TrainerSection,
+                  title: "POP-evaluatie bijwerken",
+                  desc: "Technisch, tactisch, fysiek en mentaal",
+                },
+              ].map((card) => (
+                <button
+                  key={card.target}
+                  type="button"
+                  onClick={() => setTab(card.target)}
+                  className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-[#10B981] bg-slate-50/50 dark:bg-slate-800/40 text-left transition group"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-sm group-hover:text-emerald-700 dark:group-hover:text-emerald-400">
+                      {card.title}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#10B981]" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">{card.desc}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="glass-card p-5 space-y-3">
+            <h2 className="font-bold text-sm">Sterkste groeiers ({team.id})</h2>
+            <div className="space-y-2.5">
+              {topGrowthPlayers.map(({ player, growth }) => (
+                <div
+                  key={player.id}
+                  className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                        AVATAR_COLORS[player.position] ?? AVATAR_COLORS.MID
+                      }`}
+                    >
+                      {player.name
+                        .split(" ")
+                        .map((n) => n[0])
+                        .slice(0, 2)
+                        .join("")}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{player.name}</div>
+                      <div className="text-[10px] text-slate-500">{player.position}</div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    +{growth.toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: AANWEZIGHEID & RPE */}
+      {tab === "attendance" && activeTraining && (
+        <>
+          {/* Tijdlijn Trainingsblokken */}
+          <div className="glass-card p-3.5 flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500 overflow-x-auto">
+            {activeThemes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pr-3 border-r border-slate-200 dark:border-slate-700">
+                <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                {activeThemes.map((th) => (
+                  <span
+                    key={th.id}
+                    className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold"
+                  >
+                    [{th.phase}] {th.title}
+                  </span>
+                ))}
+              </div>
+            )}
+            {activeTraining.blocks.map((block, idx) => (
+              <div key={block.id} className="flex items-center gap-2 shrink-0">
+                {idx > 0 && <span className="text-slate-300 dark:text-slate-700">→</span>}
+                <span className={idx === 0 ? "w-2 h-2 rounded-full bg-[#10B981]" : "hidden"} />
+                <span className="text-slate-900 dark:text-white font-semibold">
+                  {block.part}:
+                </span>
+                <span>
+                  {block.title} ({block.durationMin}m)
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="glass-card overflow-hidden">
+            {/* Toolbar */}
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#10B981]" />
+                <span className="font-bold text-sm text-slate-800 dark:text-white">
+                  Spelerslijst · Aanwezigheid &amp; RPE-belasting
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+                  {(
+                    [
+                      { id: "all", label: `Alle (${players.length})` },
+                      { id: "present", label: `Aanwezig (${presentCount})` },
+                      { id: "injury", label: `Blessure (${injuredPlayers.length})` },
+                      { id: "school_sick", label: "Ziek / School" },
+                    ] as Array<{ id: FilterStatus; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFilterStatus(opt.id)}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                        filterStatus === opt.id
+                          ? "bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-sm"
+                          : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Zoek speler..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs focus:outline-none focus:ring-2 focus:ring-[#10B981]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Tabel */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50/70 dark:bg-slate-900/40">
+                    <th className="py-3 px-4">Speler</th>
+                    <th className="py-3 px-3">Positie</th>
+                    <th className="py-3 px-3">Status</th>
+                    <th className="py-3 px-4">RPE Belasting (1-10)</th>
+                    <th className="py-3 px-4">Seizoensminuten (50% norm)</th>
+                    <th className="py-3 px-4">Werkpunt / Focus</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                  {filteredPlayers.map((p) => {
+                    const rec = activeTraining.records.find(
+                      (r) => r.playerId === p.id
+                    ) ?? {
+                      playerId: p.id,
+                      status: "present" as AttendanceStatus,
+                      rpe: 6,
+                    };
+                    const pct = getPlayerMinutesPercentage(state, p.id);
+                    const isLow = pct < 50;
+                    const initials = p.name
+                      .split(" ")
+                      .map((n) => n[0])
+                      .slice(0, 2)
+                      .join("");
+
+                    return (
+                      <tr
+                        key={p.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                                AVATAR_COLORS[p.position] ?? AVATAR_COLORS.MID
+                              }`}
+                            >
+                              {initials}
+                            </div>
+                            <div>
+                              <div className="font-semibold text-slate-900 dark:text-white text-[13px] whitespace-nowrap">
+                                {p.name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                #{p.jerseyNumber} · {team.id}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                              POSITION_COLORS[p.position] ?? POSITION_COLORS.MID
+                            }`}
+                          >
+                            {p.position}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/60 dark:border-slate-700/60">
+                            {(
+                              ["present", "injury", "sick", "school"] as AttendanceStatus[]
+                            ).map((st) => {
+                              const active = rec.status === st;
+                              const label =
+                                st === "present"
+                                  ? "A"
+                                  : st === "injury"
+                                  ? "B"
+                                  : st === "sick"
+                                  ? "Z"
+                                  : "S";
+                              let activeClass = "bg-[#059669] text-white";
+                              if (st === "injury") activeClass = "bg-[#BE123C] text-white";
+                              if (st === "sick") activeClass = "bg-amber-500 text-slate-950";
+                              if (st === "school") activeClass = "bg-[#1D4ED8] text-white";
+
+                              return (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  title={
+                                    st === "present"
+                                      ? "Aanwezig"
+                                      : st === "injury"
+                                      ? "Blessure"
+                                      : st === "sick"
+                                      ? "Ziek"
+                                      : "School"
+                                  }
+                                  onClick={() =>
+                                    onAttendanceChange(activeTraining.id, p.id, st, rec.rpe)
+                                  }
+                                  className={`w-6 h-6 rounded-md text-[10px] font-bold transition ${
+                                    active
+                                      ? activeClass
+                                      : "text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          {rec.status === "injury" ? (
+                            <span className="text-xs text-rose-600 dark:text-rose-400 font-medium whitespace-nowrap">
+                              {p.injuryNote || "Blessure (Return-to-play)"}
+                            </span>
+                          ) : rec.status === "school" ? (
+                            <span className="text-xs text-sky-600 dark:text-sky-400 font-medium whitespace-nowrap">
+                              Afwezig · School
+                            </span>
+                          ) : rec.status === "sick" ? (
+                            <span className="text-xs text-amber-600 dark:text-amber-400 font-medium whitespace-nowrap">
+                              Afwezig · Ziek
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                                <button
+                                  key={num}
+                                  type="button"
+                                  onClick={() =>
+                                    onAttendanceChange(
+                                      activeTraining.id,
+                                      p.id,
+                                      rec.status,
+                                      num
+                                    )
+                                  }
+                                  className={`w-5 h-5 rounded text-[10px] transition ${handleRpeColor(
+                                    num,
+                                    rec.rpe === num,
+                                    num < rec.rpe
+                                  )}`}
+                                >
+                                  {num}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2 min-w-[140px]">
+                            <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  isLow
+                                    ? "bg-amber-500"
+                                    : pct >= 70
+                                    ? "bg-[#059669]"
+                                    : "bg-sky-600"
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                              <div className="absolute left-[50%] top-0 w-0.5 h-full bg-slate-300 dark:bg-slate-600" />
+                            </div>
+                            <span
+                              className={`text-[11px] font-semibold tabular-nums shrink-0 ${
+                                isLow
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-slate-600 dark:text-slate-300"
+                              }`}
+                            >
+                              {pct}%
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <span className="text-xs text-slate-600 dark:text-slate-400">
+                            {p.evaluations[p.evaluations.length - 1]?.focusPoint || "—"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>Wijzigingen worden direct lokaal opgeslagen</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab("match")}
+                className="px-4 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white font-bold"
+              >
+                Volgende: Wedstrijd &amp; minuten →
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* TAB: TRAININGEN & VV-THEMA'S */}
+      {tab === "trainings" && (
+        <TrainingBuilder
+          teamId={team.id}
+          coachName={team.coachName}
+          trainings={teamTrainings}
+          onCreateTraining={onCreateTraining}
+        />
+      )}
+
+      {/* TAB: WEDSTRIJDEN & MINUTEN */}
+      {tab === "match" && (
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onLogMatch(
+                team.id,
+                opponent,
+                scoreFor,
+                scoreAgainst,
+                team.seasonMinutesPerMatch,
+                starterIds,
+                goalScorerId || undefined,
+                assistProviderId || undefined
+              );
+              setOpponent("");
+              setMatchSavedMsg(true);
+              setTimeout(() => setMatchSavedMsg(false), 3000);
+            }}
+            className="lg:col-span-2 glass-card p-6 space-y-4"
+          >
+            <h2 className="font-bold text-lg">Wedstrijd &amp; speelminuten registreren</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                required
+                placeholder="Tegenstander (bijv. KRC Genk)"
+                value={opponent}
+                onChange={(e) => setOpponent(e.target.value)}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  value={scoreFor}
+                  onChange={(e) => setScoreFor(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
+                />
+                <span className="font-bold">-</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={scoreAgainst}
+                  onChange={(e) => setScoreAgainst(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
+                />
+              </div>
+              <div className="text-xs text-slate-500 flex items-center">
+                Basiself:{" "}
+                <strong className="ml-1 text-slate-900 dark:text-white">
+                  {starterIds.length}
+                </strong>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {players.map((p) => {
+                const active = starterIds.includes(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      setStarterIds((prev) =>
+                        prev.includes(p.id)
+                          ? prev.filter((x) => x !== p.id)
+                          : [...prev, p.id]
+                      )
+                    }
+                    className={`px-3 py-2.5 rounded-xl text-left text-xs font-medium border transition ${
+                      active
+                        ? "bg-[#10B981]/15 border-[#10B981] text-slate-900 dark:text-white"
+                        : "border-slate-200 dark:border-slate-800 text-slate-500"
+                    }`}
+                  >
+                    <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
+                    {p.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <select
+                value={goalScorerId}
+                onChange={(e) => setGoalScorerId(e.target.value)}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                <option value="">Doelpuntmaker (optioneel)</option>
+                {players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={assistProviderId}
+                onChange={(e) => setAssistProviderId(e.target.value)}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                <option value="">Assist (optioneel)</option>
+                {players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition"
+              >
+                Wedstrijd opslaan
+              </button>
+              {matchSavedMsg && (
+                <span className="text-sm font-semibold text-emerald-600">
+                  Opgeslagen!
+                </span>
+              )}
+            </div>
+          </form>
+
+          <div className="glass-card p-6 space-y-3">
+            <h3 className="font-bold">Speelminuten % (50% norm)</h3>
+            <div className="space-y-2.5 max-h-[480px] overflow-y-auto pr-1">
+              {players.map((p) => {
+                const pct = getPlayerMinutesPercentage(state, p.id);
+                const low = pct < 50;
+                return (
+                  <div key={p.id} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium truncate">{p.name}</span>
+                      <span
+                        className={
+                          low
+                            ? "text-amber-600 font-bold tabular-nums"
+                            : "text-slate-500 tabular-nums"
+                        }
+                      >
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          low ? "bg-amber-500" : "bg-[#059669]"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                      <div className="absolute left-[50%] top-0 w-0.5 h-full bg-slate-300 dark:bg-slate-600" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB: POP EVALUATIES */}
+      {tab === "pop" && activePlayer && (
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="glass-card p-6 space-y-5">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                Speler kiezen
+              </label>
+              <select
+                value={activePlayer.id}
+                onChange={(e) => selectPlayer(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold"
+              >
+                {players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    #{p.jerseyNumber} {p.name} ({p.position})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-3.5">
+              {[
+                { label: "Technisch", val: tech, set: setTech },
+                { label: "Tactisch", val: tac, set: setTac },
+                { label: "Fysiek", val: phy, set: setPhy },
+                { label: "Mentaal", val: men, set: setMen },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <span className="text-sm font-medium w-24">{item.label}</span>
+                  <div className="grid grid-cols-5 gap-1.5 flex-1">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => item.set(n)}
+                        className={`py-2 rounded-xl text-xs font-bold transition ${
+                          item.val === n
+                            ? "bg-[#059669] text-white"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-500 mb-1.5">
+                Concreet werkpunt voor komende weken
+              </label>
+              <input
+                type="text"
+                value={focusPoint}
+                onChange={(e) => setFocusPoint(e.target.value)}
+                placeholder="Bijv. Scannen voor de balaanname"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
+              />
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  onAddEvaluation(activePlayer.id, {
+                    technical: tech,
+                    tactical: tac,
+                    physical: phy,
+                    mental: men,
+                    focusPoint: focusPoint.trim() || "Algemeen ontwikkelpunt",
+                  });
+                  setEvalSavedMsg(true);
+                  setTimeout(() => setEvalSavedMsg(false), 2500);
+                }}
+                className="flex-1 py-3 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition"
+              >
+                Nieuwe evaluatie opslaan
+              </button>
+              {evalSavedMsg && (
+                <span className="text-xs font-semibold text-emerald-600">
+                  Toegevoegd!
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="glass-card p-6 space-y-4">
+            <div>
+              <h3 className="font-bold text-lg">{activePlayer.name}</h3>
+              <p className="text-xs text-slate-500">
+                Groeicurve:{" "}
+                <strong className="text-emerald-600 dark:text-emerald-400">
+                  +{getPlayerGrowthScore(activePlayer).toFixed(2)}
+                </strong>{" "}
+                · {activePlayer.evaluations.length} evaluaties
+              </p>
+            </div>
+
+            <div className="h-60 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <RadarChart data={radarData}>
+                  <PolarGrid />
+                  <PolarAngleAxis dataKey="pillar" tick={{ fontSize: 12 }} />
+                  <PolarRadiusAxis domain={[0, 5]} tick={false} axisLine={false} />
+                  <Radar
+                    dataKey="score"
+                    stroke="#059669"
+                    fill="#10B981"
+                    fillOpacity={0.3}
+                  />
+                </RadarChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Evaluatiehistoriek
+              </div>
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                {[...activePlayer.evaluations].reverse().map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs flex flex-col gap-1"
+                  >
+                    <div className="flex justify-between font-semibold">
+                      <span>{ev.date}</span>
+                      <span>
+                        T:{ev.technical} · Ta:{ev.tactical} · F:{ev.physical} · M:{ev.mental}
+                      </span>
+                    </div>
+                    <div className="text-slate-500">{ev.focusPoint}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB: MEDISCH & KINESITHERAPIE */}
+      {tab === "medical" && (
+        <section className="glass-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <HeartPulse className="w-5 h-5 text-rose-500" />
+              <h2 className="font-bold">Medisch &amp; Return-to-Play ({team.name})</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab("attendance")}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Status aanpassen bij Aanwezigheid
+            </button>
+          </div>
+
+          {injuredPlayers.length === 0 ? (
+            <p className="text-sm text-slate-500">
+              Geen actieve blessures gemeld binnen {team.name}.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {injuredPlayers.map((p) => (
+                <div
+                  key={p.id}
+                  className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-semibold text-sm">
+                      #{p.jerseyNumber} {p.name} ({p.position})
+                    </div>
+                    <div className="text-xs text-rose-700 dark:text-rose-300 mt-1">
+                      {p.injuryNote || "Gemarkeerd als geblesseerd op laatste sessie"}
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 shrink-0">
+                    RTP-opvolging
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
