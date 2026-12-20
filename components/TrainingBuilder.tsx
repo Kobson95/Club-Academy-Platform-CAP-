@@ -1,21 +1,27 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
   CheckCircle2,
   Clock,
   Copy,
+  ExternalLink,
+  FileText,
   Layers,
+  Loader2,
   MapPin,
+  Paperclip,
   Pencil,
   Plus,
   Printer,
   Save,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -34,6 +40,9 @@ import {
   TrainingSession,
 } from "@/lib/types";
 
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+const ALLOWED_EXTENSIONS = new Set(["pdf", "png", "jpg", "jpeg", "webp", "doc", "docx"]);
+
 export interface TrainingUpdatePayload {
   id: string;
   teamId: AgeGroup;
@@ -42,6 +51,8 @@ export interface TrainingUpdatePayload {
   durationMin: number;
   themeIds: string[];
   blocks: TrainingBlock[];
+  attachmentFile?: File | null;
+  removeAttachment?: boolean;
 }
 
 interface Props {
@@ -58,9 +69,11 @@ interface Props {
     themeIds: string[];
     blocks: TrainingBlock[];
     attachment?: TrainingAttachment;
-  }) => void;
-  onUpdateTraining?: (input: TrainingUpdatePayload) => void;
-  onDeleteTraining?: (trainingId: string) => void;
+    attachmentFile?: File | null;
+  }) => void | Promise<void>;
+  onUpdateTraining?: (input: TrainingUpdatePayload) => void | Promise<void>;
+  onDeleteTraining?: (trainingId: string) => void | Promise<void>;
+  onOpenAttachment?: (pathOrUrl: string, fileName: string) => void | Promise<void>;
 }
 
 type BuilderView = "create" | "library";
@@ -69,19 +82,23 @@ const PART_OPTIONS = ["Opwarming", "Kern 1", "Kern 2", "Spelvorm / Slot"];
 
 const PART_STYLES: Record<string, { badge: string; bar: string }> = {
   Opwarming: {
-    badge: "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800",
+    badge:
+      "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800",
     bar: "bg-sky-500",
   },
   "Kern 1": {
-    badge: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800",
+    badge:
+      "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800",
     bar: "bg-emerald-500",
   },
   "Kern 2": {
-    badge: "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800",
+    badge:
+      "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800",
     bar: "bg-indigo-500",
   },
   "Spelvorm / Slot": {
-    badge: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800",
+    badge:
+      "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800",
     bar: "bg-amber-500",
   },
 };
@@ -89,10 +106,17 @@ const PART_STYLES: Record<string, { badge: string; bar: string }> = {
 function getPartStyle(part: string) {
   return (
     PART_STYLES[part] ?? {
-      badge: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+      badge:
+        "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
       bar: "bg-slate-500",
     }
   );
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function escapeHtml(text: string): string {
@@ -303,6 +327,7 @@ export function TrainingBuilder({
   onCreateTraining,
   onUpdateTraining,
   onDeleteTraining,
+  onOpenAttachment,
 }: Props) {
   const [view, setView] = useState<BuilderView>("create");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -311,7 +336,13 @@ export function TrainingBuilder({
   const [selectedThemeIds, setSelectedThemeIds] = useState<string[]>([]);
   const [blocks, setBlocks] = useState<TrainingBlock[]>(() => createInitialBlocks());
   const [activeBlockIdx, setActiveBlockIdx] = useState(0);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [removeExistingAttachment, setRemoveExistingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [openingAttachmentKey, setOpeningAttachmentKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const categoryThemes = useMemo(() => getThemesForCategory(teamId), [teamId]);
@@ -325,8 +356,16 @@ export function TrainingBuilder({
     [editingId, trainings]
   );
 
+  const savedAttachment = editingSession?.attachment;
+
   const safeIdx = Math.min(activeBlockIdx, Math.max(0, blocks.length - 1));
   const currentBlock = blocks[safeIdx];
+
+  const resetAttachmentDraft = () => {
+    setSelectedFile(null);
+    setRemoveExistingAttachment(false);
+    setAttachmentError(null);
+  };
 
   const loadSessionIntoEditor = (session: TrainingSession, mode: "edit" | "duplicate") => {
     const nextBlocks =
@@ -347,13 +386,14 @@ export function TrainingBuilder({
     setSelectedThemeIds([...session.themeIds]);
     setBlocks(nextBlocks);
     setActiveBlockIdx(0);
+    resetAttachmentDraft();
+    setErrorNotice(null);
     setView("create");
-    setSavedNotice(
+    showNotice(
       mode === "edit"
         ? "Bestaande training geladen om te bewerken"
         : "Kopie klaar — pas aan en sla op als nieuwe training"
     );
-    setTimeout(() => setSavedNotice(null), 3500);
   };
 
   useEffect(() => {
@@ -368,8 +408,15 @@ export function TrainingBuilder({
   useEffect(() => {
     if (editingId && !trainings.some((t) => t.id === editingId)) {
       setEditingId(null);
+      resetAttachmentDraft();
     }
   }, [teamId, trainings, editingId]);
+
+  const showNotice = (msg: string) => {
+    setErrorNotice(null);
+    setSavedNotice(msg);
+    setTimeout(() => setSavedNotice(null), 3500);
+  };
 
   const handleStartNew = () => {
     setEditingId(null);
@@ -378,7 +425,71 @@ export function TrainingBuilder({
     setSelectedThemeIds([]);
     setBlocks(createInitialBlocks());
     setActiveBlockIdx(0);
+    resetAttachmentDraft();
+    setErrorNotice(null);
     setView("create");
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setAttachmentError(null);
+    if (file.size <= 0) {
+      setAttachmentError("Het gekozen bestand is leeg.");
+      return;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setAttachmentError("Bestand is te groot (max. 10 MB).");
+      return;
+    }
+
+    const lastDot = file.name.lastIndexOf(".");
+    const ext = lastDot > 0 ? file.name.slice(lastDot + 1).toLowerCase() : "";
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      setAttachmentError("Gebruik een PDF, PNG, JPG, WEBP of Word-bestand (.doc/.docx).");
+      return;
+    }
+
+    setSelectedFile(file);
+    setRemoveExistingAttachment(false);
+  };
+
+  const handleOpenAttachmentClick = async (
+    attachment: TrainingAttachment,
+    keyId: string
+  ) => {
+    if (!attachment.dataUrl) {
+      setErrorNotice("Er is geen bestand gekoppeld aan deze bijlagenaam.");
+      return;
+    }
+
+    if (
+      attachment.dataUrl.startsWith("data:") ||
+      attachment.dataUrl.startsWith("http://") ||
+      attachment.dataUrl.startsWith("https://")
+    ) {
+      window.open(attachment.dataUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    if (!onOpenAttachment) {
+      setErrorNotice("Bijlage openen is nog niet gekoppeld in app/page.tsx.");
+      return;
+    }
+
+    setOpeningAttachmentKey(keyId);
+    setErrorNotice(null);
+    try {
+      await onOpenAttachment(attachment.dataUrl, attachment.name);
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "Bijlage openen mislukt."
+      );
+    } finally {
+      setOpeningAttachmentKey(null);
+    }
   };
 
   const updateBlock = (index: number, patch: Partial<TrainingBlock>) => {
@@ -456,12 +567,9 @@ export function TrainingBuilder({
     );
   };
 
-  const showNotice = (msg: string) => {
-    setSavedNotice(msg);
-    setTimeout(() => setSavedNotice(null), 3200);
-  };
+  const handleSaveSession = async (forceNewCopy = false) => {
+    if (isSaving) return;
 
-  const handleSaveSession = (forceNewCopy = false) => {
     const cleanTitle = title.trim() || `Training ${teamId} (${date})`;
     const cleanBlocks = cloneBlocks(blocks, forceNewCopy);
     const payload = {
@@ -471,26 +579,52 @@ export function TrainingBuilder({
       durationMin: Math.max(15, totalMinutes),
       themeIds: [...selectedThemeIds],
       blocks: cleanBlocks,
+      attachmentFile: selectedFile,
     };
 
-    if (!forceNewCopy && editingId && onUpdateTraining) {
-      onUpdateTraining({ id: editingId, ...payload });
-      showNotice("Wijzigingen opgeslagen op deze training");
-      return;
-    }
+    setIsSaving(true);
+    setErrorNotice(null);
+    setAttachmentError(null);
 
-    onCreateTraining(payload);
-    setEditingId(null);
-    showNotice("Nieuwe training opgeslagen in bibliotheek");
+    try {
+      if (!forceNewCopy && editingId && onUpdateTraining) {
+        await onUpdateTraining({
+          id: editingId,
+          ...payload,
+          removeAttachment: removeExistingAttachment && !selectedFile,
+        });
+        resetAttachmentDraft();
+        showNotice("Wijzigingen opgeslagen op deze training");
+        return;
+      }
+
+      await onCreateTraining(payload);
+      setEditingId(null);
+      resetAttachmentDraft();
+      showNotice("Nieuwe training opgeslagen in bibliotheek");
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "Opslaan van de training is mislukt."
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleConfirmDelete = (id: string) => {
-    onDeleteTraining?.(id);
-    setConfirmDeleteId(null);
-    if (editingId === id) {
-      handleStartNew();
+  const handleConfirmDelete = async (id: string) => {
+    setErrorNotice(null);
+    try {
+      await onDeleteTraining?.(id);
+      setConfirmDeleteId(null);
+      if (editingId === id) {
+        handleStartNew();
+      }
+      showNotice("Training verwijderd");
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "Verwijderen van de training is mislukt."
+      );
     }
-    showNotice("Training verwijderd");
   };
 
   return (
@@ -549,8 +683,9 @@ export function TrainingBuilder({
             {editingId && onUpdateTraining && (
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => handleSaveSession(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
               >
                 <Copy className="w-3.5 h-3.5" /> Opslaan als kopie
               </button>
@@ -558,21 +693,46 @@ export function TrainingBuilder({
 
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => handleSaveSession(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition disabled:opacity-60"
             >
-              <Save className="w-3.5 h-3.5" />
-              {editingId && onUpdateTraining ? "Wijzigingen opslaan" : "Training opslaan"}
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              {isSaving
+                ? "Opslaan..."
+                : editingId && onUpdateTraining
+                  ? "Wijzigingen opslaan"
+                  : "Training opslaan"}
             </button>
           </div>
         )}
       </div>
 
-      {/* Melding */}
+      {/* Meldingen */}
       {savedNotice && (
         <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{savedNotice}</span>
+        </div>
+      )}
+
+      {errorNotice && (
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-semibold">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorNotice(null)}
+            className="p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-900/50"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -602,7 +762,7 @@ export function TrainingBuilder({
             </div>
           )}
 
-          {/* Stap 1: Sessiegegevens + VV Thema's + Tijdsbalk */}
+          {/* Stap 1: Sessiegegevens + VV Thema's + Tijdsbalk + Bijlage */}
           <div className="glass-card p-5 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-6">
@@ -693,6 +853,119 @@ export function TrainingBuilder({
                 })}
               </div>
             </div>
+
+            {/* Bijlage (Supabase Storage) */}
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0 text-xs">
+                  <Paperclip className="w-4 h-4 text-[#10B981] shrink-0" />
+                  <div className="min-w-0">
+                    {selectedFile ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white truncate">
+                          {selectedFile.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                          Nieuw · {formatFileSize(selectedFile.size)}
+                        </span>
+                      </div>
+                    ) : savedAttachment && !removeExistingAttachment ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white truncate">
+                          {savedAttachment.name}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Opgeslagen bijlage
+                        </span>
+                      </div>
+                    ) : savedAttachment && removeExistingAttachment ? (
+                      <span className="text-amber-700 dark:text-amber-400 font-medium">
+                        Bijlage &ldquo;{savedAttachment.name}&rdquo; wordt verwijderd zodra je opslaat.
+                      </span>
+                    ) : (
+                      <span className="text-slate-600 dark:text-slate-400">
+                        Optioneel: voeg een eigen PDF, afbeelding of Word-fiche toe (max. 10 MB).
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!selectedFile && savedAttachment && !removeExistingAttachment && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={openingAttachmentKey === "editor" || !savedAttachment.dataUrl}
+                        onClick={() => handleOpenAttachmentClick(savedAttachment, "editor")}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold hover:border-emerald-400 disabled:opacity-50"
+                      >
+                        {openingAttachmentKey === "editor" ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ExternalLink className="w-3 h-3" />
+                        )}
+                        Openen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRemoveExistingAttachment(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-[11px] font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="w-3 h-3" /> Verwijderen
+                      </button>
+                    </>
+                  )}
+
+                  {!selectedFile && savedAttachment && removeExistingAttachment && (
+                    <button
+                      type="button"
+                      onClick={() => setRemoveExistingAttachment(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                    >
+                      Ongedaan maken
+                    </button>
+                  )}
+
+                  {selectedFile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFile(null);
+                        setAttachmentError(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                    >
+                      <X className="w-3 h-3" /> Wissen
+                    </button>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A] dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-[11px] font-semibold cursor-pointer transition">
+                    <Upload className="w-3 h-3" />
+                    {selectedFile || (savedAttachment && !removeExistingAttachment)
+                      ? "Vervangen"
+                      : "Bestand kiezen"}
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {attachmentError && (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {attachmentError}
+                </p>
+              )}
+
+              {editingId && savedAttachment && !selectedFile && !removeExistingAttachment && (
+                <p className="text-[11px] text-slate-500">
+                  Tip: kies je voor <strong>Opslaan als kopie</strong>, dan wordt de bestaande bijlage niet automatisch gedupliceerd.
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Stap 2: Oefening-selector + Interactieve Editor */}
@@ -713,11 +986,15 @@ export function TrainingBuilder({
                         : "bg-transparent border-transparent text-slate-500 hover:bg-white/60 dark:hover:bg-slate-800/60"
                     }`}
                   >
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${style.badge}`}>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${style.badge}`}
+                    >
                       {idx + 1}. {blk.part}
                     </span>
                     <span className="max-w-[140px] truncate">{blk.title}</span>
-                    <span className="text-[11px] text-slate-400 tabular-nums">{blk.durationMin}m</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {blk.durationMin}m
+                    </span>
                   </button>
                 );
               })}
@@ -897,7 +1174,9 @@ export function TrainingBuilder({
                       onChange={(e) =>
                         updateBlock(safeIdx, { coachingPoints: e.target.value })
                       }
-                      placeholder={"Open aannemen naar voren\nScannen over schouder\nSnel omschakelen bij balverlies"}
+                      placeholder={
+                        "Open aannemen naar voren\nScannen over schouder\nSnel omschakelen bij balverlies"
+                      }
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs leading-relaxed"
                     />
                   </div>
@@ -1008,11 +1287,12 @@ export function TrainingBuilder({
                 session.themeIds.includes(t.id)
               );
               const confirming = confirmDeleteId === session.id;
+              const isOpening = openingAttachmentKey === session.id;
 
               return (
                 <div key={session.id} className="glass-card p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-                    <div>
+                    <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-bold text-base">{session.title}</h3>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -1023,7 +1303,7 @@ export function TrainingBuilder({
                         </span>
                       </div>
                       {sessionThemes.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2">
+                        <div className="flex flex-wrap gap-1.5">
                           {sessionThemes.map((th) => (
                             <span
                               key={th.id}
@@ -1032,6 +1312,28 @@ export function TrainingBuilder({
                               [{th.phase}] {th.title}
                             </span>
                           ))}
+                        </div>
+                      )}
+                      {session.attachment && (
+                        <div>
+                          <button
+                            type="button"
+                            disabled={isOpening || !session.attachment.dataUrl}
+                            onClick={() =>
+                              handleOpenAttachmentClick(session.attachment!, session.id)
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-emerald-400 transition disabled:opacity-50"
+                          >
+                            {isOpening ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                            ) : (
+                              <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                            )}
+                            <span>{session.attachment.name}</span>
+                            {session.attachment.dataUrl && (
+                              <ExternalLink className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
                         </div>
                       )}
                     </div>
