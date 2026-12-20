@@ -54,6 +54,7 @@ export interface TrainingAttachment {
   type?: string;
   mimeType?: string;
   size?: number;
+  sizeKb?: number;
 }
 
 export interface TrainingBlock {
@@ -105,6 +106,7 @@ export interface Team {
 
 export interface RbfaTheme {
   id: string;
+  category?: AgeGroup;
   phase: string;
   title: string;
   description?: string;
