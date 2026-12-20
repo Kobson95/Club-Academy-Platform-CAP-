@@ -36,9 +36,6 @@ export interface Player {
   jerseyNumber: number;
   position: PlayerPosition;
   minutesPlayedSeason: number;
-  minutesPlayed?: number;
-  goals?: number;
-  assists?: number;
   injuryNote?: string;
   promotionReady: boolean;
   evaluations: PlayerEvaluation[];
@@ -84,15 +81,25 @@ export interface TrainingSession {
   attachment?: TrainingAttachment;
 }
 
+export interface MatchPlayerStat {
+  playerId: string;
+  starter: boolean;
+  minutes: number;
+  goals: number;
+  assists: number;
+}
+
 export interface MatchRecord {
   id: string;
   teamId: AgeGroup;
   date: string;
   opponent: string;
+  isHome: boolean;
   scoreFor: number;
   scoreAgainst: number;
   durationMinutes: number;
-  starterIds: string[];
+  stats: MatchPlayerStat[];
+  starterIds?: string[];
   goalScorerId?: string;
   assistProviderId?: string;
 }
