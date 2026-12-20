@@ -6,5 +6,57 @@
   html,
   body {
     -webkit-tap-highlight-color: transparent;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    text-rendering: optimizeLegibility;
   }
+
+  body {
+    @apply bg-[#EFF4FA] text-[#090E1C] dark:bg-[#070B14] dark:text-slate-100;
+  }
+
+  ::selection {
+    background-color: rgba(16, 185, 129, 0.22);
+    color: inherit;
+  }
+}
+
+/* Subtiel, prachtig tactisch voetbalveld-lijnenpatroon op de achtergrond */
+.bg-tactical-blueprint {
+  background-color: #EFF4FA;
+  background-image: 
+    /* Subtiel raster */
+    radial-gradient(rgba(148, 175, 207, 0.18) 1.5px, transparent 1.5px),
+    /* Voetbalveld geometrie: middenlijn, cirkels en tactische assen */
+    radial-gradient(circle at 50% 50%, transparent 42%, rgba(148, 175, 207, 0.08) 43%, rgba(148, 175, 207, 0.08) 45%, transparent 46%),
+    radial-gradient(circle at 20% 30%, transparent 28%, rgba(16, 185, 129, 0.04) 29%, rgba(16, 185, 129, 0.04) 30%, transparent 31%),
+    radial-gradient(circle at 85% 75%, transparent 35%, rgba(148, 175, 207, 0.06) 36%, rgba(148, 175, 207, 0.06) 38%, transparent 39%),
+    /* Tactische ruit en passing-bogen */
+    linear-gradient(135deg, rgba(148, 175, 207, 0.03) 25%, transparent 25%),
+    linear-gradient(225deg, rgba(148, 175, 207, 0.03) 25%, transparent 25%);
+  background-size: 60px 60px, 320px 320px, 480px 480px, 600px 600px, 120px 120px, 120px 120px;
+  background-position: 0 0, center center, 20% 30%, 85% 75%, 0 0, 0 0;
+}
+
+/* Dunne, moderne scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.4);
+}
+
+/* Glassmorphism voor kaarten */
+.glass-card {
+  @apply bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-slate-800/80 shadow-sm rounded-2xl;
 }
