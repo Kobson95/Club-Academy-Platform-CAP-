@@ -1,59 +1,30 @@
-export type Role = "trainer" | "tvjo";
+import type { PitchDiagramData } from "@/components/PitchDesigner";
+
+export type UserRole = "trainer" | "tvjo";
 
 export type AgeGroup = "U13" | "U15" | "U17";
 
-export type AttendanceStatus = "present" | "injury" | "sick" | "school";
+export type PlayerPosition = "GK" | "DEF" | "MID" | "FWD";
 
-export type RbfaPhase = "B+" | "B-" | "O+" | "O-";
+export type AttendanceStatus = "present" | "injury" | "sick" | "school";
 
 export interface UserAccount {
   id: string;
   name: string;
   email: string;
   password: string;
-  role: Role;
-  teamId?: AgeGroup; // Alleen voor trainers
+  role: UserRole;
   title: string;
-}
-
-export interface RbfaTheme {
-  id: string;
-  category: AgeGroup;
-  phase: RbfaPhase;
-  title: string;
-  description: string;
-}
-
-export interface TrainingBlock {
-  id: string;
-  part: "Opwarming" | "Kern 1" | "Kern 2" | "Wedstrijdvorm";
-  title: string;
-  durationMin: number;
-  coachingPoints: string;
-}
-
-export interface TrainingAttachment {
-  fileName: string;
-  fileType: string;
-  dataUrl: string;
-}
-
-export interface Team {
-  id: AgeGroup;
-  name: string;
-  coachName: string;
-  lastUpdatedIso: string;
-  seasonMatchesPlayed: number;
-  seasonMinutesPerMatch: number;
+  teamId?: AgeGroup;
 }
 
 export interface PlayerEvaluation {
   id: string;
   date: string;
-  technical: number; // 1-5
-  tactical: number;  // 1-5
-  physical: number;  // 1-5
-  mental: number;    // 1-5
+  technical: number;
+  tactical: number;
+  physical: number;
+  mental: number;
   focusPoint: string;
 }
 
@@ -61,38 +32,53 @@ export interface Player {
   id: string;
   teamId: AgeGroup;
   name: string;
-  position: "GK" | "DEF" | "MID" | "FWD";
   jerseyNumber: number;
-  minutesPlayedSeason: number;
+  position: PlayerPosition;
+  minutesPlayed: number;
+  goals: number;
+  assists: number;
   injuryNote?: string;
-  promotionReady: boolean;
+  promotionReady?: boolean;
   evaluations: PlayerEvaluation[];
 }
 
 export interface AttendanceRecord {
   playerId: string;
   status: AttendanceStatus;
-  rpe: number; // 1-10
+  rpe: number;
+}
+
+export interface TrainingAttachment {
+  name: string;
+  dataUrl: string;
+  type?: string;
+  mimeType?: string;
+  size?: number;
+}
+
+export interface TrainingBlock {
+  id: string;
+  part: string;
+  title: string;
+  durationMin: number;
+  notes?: string;
+  description?: string;
+  fieldSize?: string;
+  organization?: string;
+  coachingPoints?: string;
+  diagram?: PitchDiagramData;
 }
 
 export interface TrainingSession {
   id: string;
   teamId: AgeGroup;
-  date: string;
   title: string;
+  date: string;
   durationMin: number;
   themeIds: string[];
   blocks: TrainingBlock[];
-  attachment?: TrainingAttachment;
   records: AttendanceRecord[];
-}
-
-export interface MatchPlayerStat {
-  playerId: string;
-  starter: boolean;
-  minutes: number;
-  goals: number;
-  assists: number;
+  attachment?: TrainingAttachment;
 }
 
 export interface MatchRecord {
@@ -100,11 +86,30 @@ export interface MatchRecord {
   teamId: AgeGroup;
   date: string;
   opponent: string;
-  isHome: boolean;
   scoreFor: number;
   scoreAgainst: number;
   durationMinutes: number;
-  stats: MatchPlayerStat[];
+  starterIds: string[];
+  goalScorerId?: string;
+  assistProviderId?: string;
+}
+
+export interface Team {
+  id: AgeGroup;
+  name: string;
+  coachName: string;
+  seasonMatchesPlayed: number;
+  seasonMinutesPerMatch: number;
+  lastUpdatedIso: string;
+}
+
+export interface RbfaTheme {
+  id: string;
+  phase: string;
+  title: string;
+  description?: string;
+  ageGroups?: AgeGroup[];
+  categories?: AgeGroup[];
 }
 
 export interface AcademyState {
