@@ -41,7 +41,7 @@ export interface Player {
   goals?: number;
   assists?: number;
   injuryNote?: string;
-  promotionReady?: boolean;
+  promotionReady: boolean;
   evaluations: PlayerEvaluation[];
 }
 
@@ -52,7 +52,7 @@ export interface AttendanceRecord {
 }
 
 export interface TrainingAttachment {
-  name: string;
+  name?: string;
   fileName?: string;
   dataUrl: string;
   type?: string;
@@ -70,7 +70,7 @@ export interface TrainingBlock {
   description?: string;
   fieldSize?: string;
   organization?: string;
-  coachingPoints?: string;
+  coachingPoints: string;
   diagram?: PitchDiagramData;
 }
 
@@ -99,10 +99,10 @@ export interface MatchRecord {
   teamId: AgeGroup;
   date: string;
   opponent: string;
-  isHome?: boolean;
+  isHome: boolean;
   scoreFor: number;
   scoreAgainst: number;
-  durationMinutes?: number;
+  durationMinutes: number;
   durationMin?: number;
   starterIds?: string[];
   goalScorerId?: string;
@@ -110,7 +110,7 @@ export interface MatchRecord {
   goalScorerIds?: string[];
   assistProviderIds?: string[];
   minutesByPlayer?: Record<string, number>;
-  stats?: MatchPlayerStat[];
+  stats: MatchPlayerStat[];
 }
 
 export interface Team {
@@ -124,10 +124,10 @@ export interface Team {
 
 export interface RbfaTheme {
   id: string;
-  category?: AgeGroup;
+  category: AgeGroup;
   phase: string;
   title: string;
-  description?: string;
+  description: string;
   ageGroups?: AgeGroup[];
   categories?: AgeGroup[];
 }
