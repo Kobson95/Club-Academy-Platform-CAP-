@@ -1,4 +1,11 @@
-import { AcademyState, AgeGroup, Player, Team } from "./types";
+import {
+  AcademyState,
+  AgeGroup,
+  AttendanceStatus,
+  Player,
+  Team,
+  TrainingSession,
+} from "./types";
 
 const NAMES_U13 = [
   "Liam Peeters", "Noah Janssens", "Lucas Maes", "Arthur Jacobs", "Louis Willems",
@@ -119,18 +126,25 @@ export function createSeedState(): AcademyState {
     ...buildTeamPlayers("U17", NAMES_U17, 10, 90),
   ];
 
-  const trainings = (["U13", "U15", "U17"] as AgeGroup[]).map((teamId) => {
+  const trainings: TrainingSession[] = (["U13", "U15", "U17"] as AgeGroup[]).map((teamId) => {
     const teamPlayers = players.filter((p) => p.teamId === teamId);
     return {
       id: `tr-${teamId.toLowerCase()}-1`,
       teamId,
       date: "2026-12-18",
       title: "Opbouw & Omschakeling",
-      records: teamPlayers.map((p, i) => ({
-        playerId: p.id,
-        status: p.injuryNote ? "injury" : i === 12 ? "school" : "present",
-        rpe: p.injuryNote ? 2 : 5 + (i % 4),
-      })),
+      records: teamPlayers.map((p, i) => {
+        const status: AttendanceStatus = p.injuryNote
+          ? "injury"
+          : i === 12
+          ? "school"
+          : "present";
+        return {
+          playerId: p.id,
+          status,
+          rpe: p.injuryNote ? 2 : 5 + (i % 4),
+        };
+      }),
     };
   });
 
