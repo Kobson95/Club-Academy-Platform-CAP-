@@ -14,6 +14,14 @@ import {
 const STORAGE_KEY = "cap_academy_state_v2";
 const AUTH_KEY = "cap_academy_user_v2";
 
+export type SyncStatus = "synced" | "syncing" | "local" | "error";
+
+export interface RemoteStateResult {
+  state: AcademyState | null;
+  status: SyncStatus;
+  updatedAt: string | null;
+}
+
 export function loadLocalState(): AcademyState {
   if (typeof window === "undefined") return createSeedState();
   try {
@@ -34,16 +42,76 @@ export function saveLocalState(state: AcademyState): void {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
-export async function syncStateToApi(state: AcademyState): Promise<void> {
+export async function loadRemoteState(): Promise<RemoteStateResult> {
+  if (typeof window === "undefined") {
+    return { state: null, status: "local", updatedAt: null };
+  }
+
+  try {
+    const res = await fetch("/api/state", {
+      method: "GET",
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      return { state: null, status: "error", updatedAt: null };
+    }
+
+    const payload = (await res.json()) as {
+      configured?: boolean;
+      state?: AcademyState | null;
+      updatedAt?: string | null;
+    };
+
+    if (!payload.configured) {
+      return { state: null, status: "local", updatedAt: null };
+    }
+
+    if (payload.state) {
+      saveLocalState(payload.state);
+      return {
+        state: payload.state,
+        status: "synced",
+        updatedAt: payload.updatedAt ?? null,
+      };
+    }
+
+    return {
+      state: null,
+      status: "synced",
+      updatedAt: payload.updatedAt ?? null,
+    };
+  } catch {
+    return { state: null, status: "error", updatedAt: null };
+  }
+}
+
+export async function syncStateToApi(state: AcademyState): Promise<SyncStatus> {
   saveLocalState(state);
   try {
-    await fetch("/api/state", {
+    const res = await fetch("/api/state", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(state),
     });
+
+    if (!res.ok) {
+      return "error";
+    }
+
+    const payload = (await res.json()) as {
+      configured?: boolean;
+      ok?: boolean;
+    };
+
+    if (!payload.configured) {
+      return "local";
+    }
+
+    return payload.ok ? "synced" : "error";
   } catch {
     // Offline fallback
+    return "error";
   }
 }
 
