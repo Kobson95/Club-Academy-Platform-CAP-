@@ -48,12 +48,13 @@ export interface AttendanceRecord {
 }
 
 export interface TrainingAttachment {
-  name: string;
+  fileName: string;
   dataUrl: string;
-  type?: string;
   mimeType?: string;
-  size?: number;
   sizeKb?: number;
+  name?: string;
+  type?: string;
+  size?: number;
 }
 
 export interface TrainingBlock {
