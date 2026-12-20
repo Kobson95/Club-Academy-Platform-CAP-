@@ -98,9 +98,11 @@ interface Props {
     themeIds: string[];
     blocks: TrainingBlock[];
     attachment?: TrainingAttachment;
-  }) => void;
-  onUpdateTraining?: (input: TrainingUpdatePayload) => void;
-  onDeleteTraining?: (trainingId: string) => void;
+    attachmentFile?: File | null;
+  }) => void | Promise<void>;
+  onUpdateTraining?: (input: TrainingUpdatePayload) => void | Promise<void>;
+  onDeleteTraining?: (trainingId: string) => void | Promise<void>;
+  onOpenAttachment?: (pathOrUrl: string, fileName: string) => void | Promise<void>;
   onSavePlayer?: (input: PlayerSavePayload) => void;
   onDeletePlayer?: (playerId: string) => void;
   onLogMatch: (
@@ -170,6 +172,7 @@ export function TrainerView({
   onCreateTraining,
   onUpdateTraining,
   onDeleteTraining,
+  onOpenAttachment,
   onSavePlayer,
   onDeletePlayer,
   onLogMatch,
@@ -1561,6 +1564,7 @@ export function TrainerView({
           onCreateTraining={onCreateTraining}
           onUpdateTraining={onUpdateTraining}
           onDeleteTraining={onDeleteTraining}
+          onOpenAttachment={onOpenAttachment}
         />
       )}
 
