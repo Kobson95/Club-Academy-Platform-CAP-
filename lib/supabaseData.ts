@@ -15,9 +15,25 @@ import type {
   TrainingSession,
 } from "./types";
 
-// Pas deze 2 constanten alleen aan als jouw Postgres CHECK-constraint andere waarden gebruikt
+// Komt overeen met Postgres CHECK-constraint players_availability_status_check:
+// ('available', 'modified', 'unavailable')
 const AVAILABILITY_FIT = "available";
-const AVAILABILITY_INJURED = "injured";
+const AVAILABILITY_INJURED = "unavailable";
+
+export const TRAINING_ATTACHMENTS_BUCKET = "training-attachments";
+export const MAX_TRAINING_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const ALLOWED_ATTACHMENT_MIME_BY_EXT: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+
+const ALLOWED_ATTACHMENT_MIMES = new Set(Object.values(ALLOWED_ATTACHMENT_MIME_BY_EXT));
 
 export interface TeamMapping {
   uuidByAgeGroup: Partial<Record<AgeGroup, string>>;
@@ -54,6 +70,7 @@ export interface CreateTrainingInput {
   themeIds: string[];
   blocks: TrainingBlock[];
   attachment?: TrainingAttachment;
+  attachmentFile?: File | null;
 }
 
 export interface UpdateTrainingInput {
@@ -64,6 +81,8 @@ export interface UpdateTrainingInput {
   durationMin: number;
   themeIds: string[];
   blocks: TrainingBlock[];
+  attachmentFile?: File | null;
+  removeAttachment?: boolean;
 }
 
 export interface UpdateMatchInput {
@@ -206,6 +225,124 @@ function isInjuredStatus(status?: string | null): boolean {
   if (!status) return false;
   const lower = status.trim().toLowerCase();
   return lower !== "available" && lower !== "fit";
+}
+
+function sanitizeStorageFileName(fileName: string): string {
+  const trimmed = fileName.trim();
+  const lastDot = trimmed.lastIndexOf(".");
+  const rawBase = lastDot > 0 ? trimmed.slice(0, lastDot) : trimmed;
+  const rawExt = lastDot > 0 ? trimmed.slice(lastDot + 1).toLowerCase() : "";
+
+  const safeBase =
+    rawBase
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9_-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 60) || "bijlage";
+
+  const safeExt = rawExt.replace(/[^a-z0-9]+/g, "").slice(0, 10);
+  return safeExt ? `${safeBase}.${safeExt}` : safeBase;
+}
+
+function validateAndResolveAttachmentMime(file: File): string {
+  if (file.size <= 0) {
+    throw new Error("Het gekozen bestand is leeg.");
+  }
+  if (file.size > MAX_TRAINING_ATTACHMENT_BYTES) {
+    throw new Error("De bijlage is groter dan 10 MB. Kies een kleiner bestand.");
+  }
+
+  const lastDot = file.name.lastIndexOf(".");
+  const ext = lastDot > 0 ? file.name.slice(lastDot + 1).toLowerCase() : "";
+  const fallbackMime = ALLOWED_ATTACHMENT_MIME_BY_EXT[ext];
+
+  if (file.type && ALLOWED_ATTACHMENT_MIMES.has(file.type)) {
+    return file.type;
+  }
+  if (fallbackMime) {
+    return fallbackMime;
+  }
+
+  throw new Error(
+    "Bestandstype wordt niet ondersteund. Kies een PDF, PNG, JPG, WEBP of Word-bestand (.doc/.docx)."
+  );
+}
+
+export async function uploadTrainingAttachment(
+  supabase: SupabaseClient,
+  clubId: string,
+  teamUuid: string,
+  trainingId: string,
+  file: File
+): Promise<{ path: string; name: string }> {
+  const contentType = validateAndResolveAttachmentMime(file);
+  const safeName = sanitizeStorageFileName(file.name);
+  const storagePath = `${clubId}/${teamUuid}/${trainingId}/${Date.now()}-${safeName}`;
+
+  const { error } = await supabase.storage
+    .from(TRAINING_ATTACHMENTS_BUCKET)
+    .upload(storagePath, file, {
+      contentType,
+      upsert: false,
+    });
+
+  if (error) {
+    throw new Error(`Bijlage uploaden mislukt: ${error.message}`);
+  }
+
+  return {
+    path: storagePath,
+    name: file.name.trim() || safeName,
+  };
+}
+
+export async function removeTrainingAttachment(
+  supabase: SupabaseClient,
+  storagePath?: string | null
+): Promise<void> {
+  if (!storagePath || !storagePath.trim()) return;
+  if (
+    storagePath.startsWith("data:") ||
+    storagePath.startsWith("http://") ||
+    storagePath.startsWith("https://")
+  ) {
+    return;
+  }
+
+  try {
+    const { error } = await supabase.storage
+      .from(TRAINING_ATTACHMENTS_BUCKET)
+      .remove([storagePath]);
+    if (error) {
+      console.warn("Oude bijlage opruimen mislukt:", error.message);
+    }
+  } catch (err) {
+    console.warn("Oude bijlage opruimen gaf een fout:", err);
+  }
+}
+
+export async function getTrainingAttachmentSignedUrl(
+  supabase: SupabaseClient,
+  storagePath: string,
+  expiresInSec = 300
+): Promise<string> {
+  if (!storagePath.trim()) {
+    throw new Error("Geen geldig bestandspad gevonden voor deze bijlage.");
+  }
+
+  const { data, error } = await supabase.storage
+    .from(TRAINING_ATTACHMENTS_BUCKET)
+    .createSignedUrl(storagePath, expiresInSec);
+
+  if (error || !data?.signedUrl) {
+    throw new Error(
+      `Bijlage openen mislukt: ${error?.message ?? "kon geen tijdelijke downloadlink maken"}`
+    );
+  }
+
+  return data.signedUrl;
 }
 
 function buildThemeMapping(rows: DbThemeRow[]): ThemeMapping {
@@ -732,8 +869,8 @@ export async function createTrainingInDb(
       title: input.title.trim() || "Trainingssessie",
       duration_min: Math.max(15, Math.round(input.durationMin)),
       blocks: input.blocks,
-      attachment_name: input.attachment?.name ?? null,
-      attachment_path: null, // Bestandsuploads naar Supabase Storage komen in Stap 5
+      attachment_name: null,
+      attachment_path: null,
       created_by: userId,
     })
     .select("id")
@@ -774,6 +911,39 @@ export async function createTrainingInDb(
     }
   }
 
+  if (input.attachmentFile) {
+    let uploaded: { path: string; name: string };
+    try {
+      uploaded = await uploadTrainingAttachment(
+        supabase,
+        clubId,
+        teamUuid,
+        inserted.id,
+        input.attachmentFile
+      );
+    } catch (err) {
+      await touchTeamTimestamp(supabase, teamUuid);
+      const reason = err instanceof Error ? err.message : "onbekende uploadfout";
+      throw new Error(
+        `Training is opgeslagen, maar de bijlage kon niet worden geüpload (${reason}). Open de training via Bewerken om het opnieuw te proberen.`
+      );
+    }
+
+    const { error: attUpdErr } = await supabase
+      .from("trainings")
+      .update({
+        attachment_path: uploaded.path,
+        attachment_name: uploaded.name,
+      })
+      .eq("id", inserted.id)
+      .eq("club_id", clubId);
+
+    if (attUpdErr) {
+      await removeTrainingAttachment(supabase, uploaded.path);
+      throw new Error(`Bijlage koppelen aan training mislukt: ${attUpdErr.message}`);
+    }
+  }
+
   await touchTeamTimestamp(supabase, teamUuid);
 }
 
@@ -784,18 +954,72 @@ export async function updateTrainingInDb(
   themeMapping: ThemeMapping,
   input: UpdateTrainingInput
 ): Promise<void> {
+  const { data: currentRow, error: fetchErr } = await supabase
+    .from("trainings")
+    .select("team_id, attachment_path")
+    .eq("id", input.id)
+    .eq("club_id", clubId)
+    .single();
+
+  if (fetchErr || !currentRow) {
+    throw new Error(`Training opzoeken mislukt: ${fetchErr?.message ?? "niet gevonden"}`);
+  }
+
+  const teamUuid = currentRow.team_id || teamMapping.uuidByAgeGroup[input.teamId];
+  const oldAttachmentPath = (currentRow.attachment_path as string | null) ?? null;
+
+  let uploaded: { path: string; name: string } | null = null;
+  if (input.attachmentFile) {
+    if (!teamUuid) {
+      throw new Error(`Geen ploeg-ID gevonden voor ${input.teamId}.`);
+    }
+    uploaded = await uploadTrainingAttachment(
+      supabase,
+      clubId,
+      teamUuid,
+      input.id,
+      input.attachmentFile
+    );
+  }
+
+  const updatePayload: {
+    title: string;
+    training_date: string;
+    duration_min: number;
+    blocks: TrainingBlock[];
+    attachment_path?: string | null;
+    attachment_name?: string | null;
+  } = {
+    title: input.title.trim() || "Trainingssessie",
+    training_date: input.date,
+    duration_min: Math.max(15, Math.round(input.durationMin)),
+    blocks: input.blocks,
+  };
+
+  if (uploaded) {
+    updatePayload.attachment_path = uploaded.path;
+    updatePayload.attachment_name = uploaded.name;
+  } else if (input.removeAttachment) {
+    updatePayload.attachment_path = null;
+    updatePayload.attachment_name = null;
+  }
+
   const { error: updErr } = await supabase
     .from("trainings")
-    .update({
-      title: input.title.trim() || "Trainingssessie",
-      training_date: input.date,
-      duration_min: Math.max(15, Math.round(input.durationMin)),
-      blocks: input.blocks,
-    })
+    .update(updatePayload)
     .eq("id", input.id)
     .eq("club_id", clubId);
 
-  if (updErr) throw new Error(`Training bijwerken mislukt: ${updErr.message}`);
+  if (updErr) {
+    if (uploaded) {
+      await removeTrainingAttachment(supabase, uploaded.path);
+    }
+    throw new Error(`Training bijwerken mislukt: ${updErr.message}`);
+  }
+
+  if (oldAttachmentPath && (uploaded || input.removeAttachment)) {
+    await removeTrainingAttachment(supabase, oldAttachmentPath);
+  }
 
   const { error: delThemesErr } = await supabase
     .from("training_themes")
@@ -818,7 +1042,6 @@ export async function updateTrainingInDb(
     }
   }
 
-  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
   if (teamUuid) {
     await touchTeamTimestamp(supabase, teamUuid);
   }
@@ -829,6 +1052,15 @@ export async function deleteTrainingInDb(
   clubId: string,
   trainingId: string
 ): Promise<void> {
+  const { data: existing } = await supabase
+    .from("trainings")
+    .select("attachment_path")
+    .eq("id", trainingId)
+    .eq("club_id", clubId)
+    .maybeSingle();
+
+  const attachmentPath = (existing?.attachment_path as string | null) ?? null;
+
   await supabase.from("training_themes").delete().eq("training_id", trainingId);
   await supabase
     .from("attendance_records")
@@ -842,6 +1074,10 @@ export async function deleteTrainingInDb(
     .eq("id", trainingId)
     .eq("club_id", clubId);
   if (error) throw new Error(`Training verwijderen mislukt: ${error.message}`);
+
+  if (attachmentPath) {
+    await removeTrainingAttachment(supabase, attachmentPath);
+  }
 }
 
 export async function logMatchInDb(
