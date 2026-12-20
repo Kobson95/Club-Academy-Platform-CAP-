@@ -1,17 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   Clock,
+  Copy,
   Layers,
   MapPin,
+  Pencil,
   Plus,
   Printer,
   Save,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   createEmptyDiagram,
@@ -26,12 +31,25 @@ import {
   AgeGroup,
   TrainingAttachment,
   TrainingBlock,
+  TrainingSession,
 } from "@/lib/types";
+
+export interface TrainingUpdatePayload {
+  id: string;
+  teamId: AgeGroup;
+  title: string;
+  date: string;
+  durationMin: number;
+  themeIds: string[];
+  blocks: TrainingBlock[];
+}
 
 interface Props {
   teamId: AgeGroup;
   coachName: string;
   trainings: AcademyState["trainings"];
+  editSessionId?: string | null;
+  onClearEditSession?: () => void;
   onCreateTraining: (input: {
     teamId: AgeGroup;
     title: string;
@@ -41,6 +59,8 @@ interface Props {
     blocks: TrainingBlock[];
     attachment?: TrainingAttachment;
   }) => void;
+  onUpdateTraining?: (input: TrainingUpdatePayload) => void;
+  onDeleteTraining?: (trainingId: string) => void;
 }
 
 type BuilderView = "create" | "library";
@@ -83,40 +103,74 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function cloneDiagram(diagram?: PitchDiagramData): PitchDiagramData {
+  if (!diagram) return createEmptyDiagram("half");
+  return {
+    pitchType: diagram.pitchType,
+    items: diagram.items.map((it) => ({ ...it })),
+    arrows: diagram.arrows.map((a) => ({ ...a })),
+    zones: diagram.zones.map((z) => ({ ...z })),
+  };
+}
+
+function cloneBlocks(blocks: TrainingBlock[], regenerateIds = false): TrainingBlock[] {
+  const stamp = Date.now();
+  return blocks.map((blk, idx) => {
+    const org = blk.organization ?? blk.description ?? blk.notes ?? "";
+    return {
+      ...blk,
+      id: regenerateIds
+        ? `blk-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`
+        : blk.id,
+      organization: org,
+      notes: org,
+      description: org,
+      diagram: cloneDiagram(blk.diagram),
+    };
+  });
+}
+
 function createInitialBlocks(): TrainingBlock[] {
+  const stamp = Date.now();
   return [
     {
-      id: `blk-${Date.now()}-1`,
+      id: `blk-${stamp}-1`,
       part: "Opwarming",
       title: "Rondo 5v2 met snelle omschakeling",
       durationMin: 15,
       fieldSize: "12m × 12m · 7 spelers",
-      organization: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden. Max. 2 balcontacten.",
-      coachingPoints: "Open lichaamshouding aannemen\nScannen voor de balaanname\nDirect druk zetten bij balverlies",
+      organization:
+        "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden. Max. 2 balcontacten.",
+      coachingPoints:
+        "Open lichaamshouding aannemen\nScannen voor de balaanname\nDirect druk zetten bij balverlies",
       notes: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden.",
       description: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden.",
       diagram: createEmptyDiagram("blank"),
     },
     {
-      id: `blk-${Date.now()}-2`,
+      id: `blk-${stamp}-2`,
       part: "Kern 1",
       title: "Positiespel 4v4 + 2 neutrale jokers",
       durationMin: 25,
       fieldSize: "30m × 22m · 10 spelers",
-      organization: "Scoor door van de ene neutrale speler naar de overkant te spelen. Verdedigers mogen bij balwinst direct scoren op 2 minidoeltjes.",
-      coachingPoints: "Driehoeken vormen rond de baldrager\nTussen de linies aanspeelbaar komen\nTempo houden in de balcirculatie",
+      organization:
+        "Scoor door van de ene neutrale speler naar de overkant te spelen. Verdedigers mogen bij balwinst direct scoren op 2 minidoeltjes.",
+      coachingPoints:
+        "Driehoeken vormen rond de baldrager\nTussen de linies aanspeelbaar komen\nTempo houden in de balcirculatie",
       notes: "Positiespel met 2 neutrale eindspelers en 4 minidoeltjes.",
       description: "Positiespel met 2 neutrale eindspelers en 4 minidoeltjes.",
       diagram: createEmptyDiagram("half"),
     },
     {
-      id: `blk-${Date.now()}-3`,
+      id: `blk-${stamp}-3`,
       part: "Spelvorm / Slot",
       title: "Thema-wedstrijd 7v7 op half veld",
       durationMin: 25,
       fieldSize: "Half veld · 2 grote doelen",
-      organization: "Vrij spel waarbij een doelpunt na opbouw via het middenveld dubbel telt.",
-      coachingPoints: "Durven inspelen in het centrum\nNa balverlies binnen 5 seconden druk op de bal",
+      organization:
+        "Vrij spel waarbij een doelpunt na opbouw via het middenveld dubbel telt.",
+      coachingPoints:
+        "Durven inspelen in het centrum\nNa balverlies binnen 5 seconden druk op de bal",
       notes: "Wedstrijdvorm gericht op de getrainde spelprincipes.",
       description: "Wedstrijdvorm gericht op de getrainde spelprincipes.",
       diagram: createEmptyDiagram("half"),
@@ -124,7 +178,7 @@ function createInitialBlocks(): TrainingBlock[] {
   ];
 }
 
-function printVisualTrainingSheet(
+export function printVisualTrainingSheet(
   session: {
     title: string;
     date: string;
@@ -244,15 +298,21 @@ export function TrainingBuilder({
   teamId,
   coachName,
   trainings,
+  editSessionId,
+  onClearEditSession,
   onCreateTraining,
+  onUpdateTraining,
+  onDeleteTraining,
 }: Props) {
   const [view, setView] = useState<BuilderView>("create");
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("Opbouw van achteruit & omschakeling");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [selectedThemeIds, setSelectedThemeIds] = useState<string[]>([]);
   const [blocks, setBlocks] = useState<TrainingBlock[]>(() => createInitialBlocks());
   const [activeBlockIdx, setActiveBlockIdx] = useState(0);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const categoryThemes = useMemo(() => getThemesForCategory(teamId), [teamId]);
   const totalMinutes = useMemo(
@@ -260,20 +320,80 @@ export function TrainingBuilder({
     [blocks]
   );
 
+  const editingSession = useMemo(
+    () => (editingId ? trainings.find((t) => t.id === editingId) ?? null : null),
+    [editingId, trainings]
+  );
+
   const safeIdx = Math.min(activeBlockIdx, Math.max(0, blocks.length - 1));
   const currentBlock = blocks[safeIdx];
+
+  const loadSessionIntoEditor = (session: TrainingSession, mode: "edit" | "duplicate") => {
+    const nextBlocks =
+      session.blocks.length > 0
+        ? cloneBlocks(session.blocks, mode === "duplicate")
+        : createInitialBlocks();
+
+    if (mode === "edit") {
+      setEditingId(session.id);
+      setTitle(session.title);
+      setDate(session.date);
+    } else {
+      setEditingId(null);
+      setTitle(`${session.title} (kopie)`);
+      setDate(new Date().toISOString().slice(0, 10));
+    }
+
+    setSelectedThemeIds([...session.themeIds]);
+    setBlocks(nextBlocks);
+    setActiveBlockIdx(0);
+    setView("create");
+    setSavedNotice(
+      mode === "edit"
+        ? "Bestaande training geladen om te bewerken"
+        : "Kopie klaar — pas aan en sla op als nieuwe training"
+    );
+    setTimeout(() => setSavedNotice(null), 3500);
+  };
+
+  useEffect(() => {
+    if (!editSessionId) return;
+    const found = trainings.find((t) => t.id === editSessionId);
+    if (found) {
+      loadSessionIntoEditor(found, "edit");
+    }
+    onClearEditSession?.();
+  }, [editSessionId, trainings, onClearEditSession]);
+
+  useEffect(() => {
+    if (editingId && !trainings.some((t) => t.id === editingId)) {
+      setEditingId(null);
+    }
+  }, [teamId, trainings, editingId]);
+
+  const handleStartNew = () => {
+    setEditingId(null);
+    setTitle("Nieuwe training");
+    setDate(new Date().toISOString().slice(0, 10));
+    setSelectedThemeIds([]);
+    setBlocks(createInitialBlocks());
+    setActiveBlockIdx(0);
+    setView("create");
+  };
 
   const updateBlock = (index: number, patch: Partial<TrainingBlock>) => {
     setBlocks((prev) =>
       prev.map((blk, idx) => {
         if (idx !== index) return blk;
-        const nextOrg = patch.organization ?? blk.organization;
-        return {
-          ...blk,
-          ...patch,
-          notes: nextOrg,
-          description: nextOrg,
-        };
+        if (patch.organization !== undefined) {
+          return {
+            ...blk,
+            ...patch,
+            notes: patch.organization,
+            description: patch.organization,
+          };
+        }
+        return { ...blk, ...patch };
       })
     );
   };
@@ -281,7 +401,7 @@ export function TrainingBuilder({
   const handleAddBlock = () => {
     const nextPart = PART_OPTIONS[Math.min(blocks.length, PART_OPTIONS.length - 1)];
     const newBlock: TrainingBlock = {
-      id: `blk-${Date.now()}`,
+      id: `blk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       part: nextPart,
       title: `Nieuwe oefening ${blocks.length + 1}`,
       durationMin: 15,
@@ -296,6 +416,34 @@ export function TrainingBuilder({
     setActiveBlockIdx(blocks.length);
   };
 
+  const handleDuplicateBlock = (index: number) => {
+    const source = blocks[index];
+    if (!source) return;
+    const copy: TrainingBlock = {
+      ...cloneBlocks([source], true)[0],
+      title: `${source.title} (kopie)`,
+    };
+    setBlocks((prev) => {
+      const next = [...prev];
+      next.splice(index + 1, 0, copy);
+      return next;
+    });
+    setActiveBlockIdx(index + 1);
+  };
+
+  const handleMoveBlock = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= blocks.length) return;
+    setBlocks((prev) => {
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[target];
+      next[target] = temp;
+      return next;
+    });
+    setActiveBlockIdx(target);
+  };
+
   const handleRemoveBlock = (index: number) => {
     if (blocks.length <= 1) return;
     setBlocks((prev) => prev.filter((_, idx) => idx !== index));
@@ -308,22 +456,41 @@ export function TrainingBuilder({
     );
   };
 
-  const handleSaveSession = (alsoPrint = false) => {
+  const showNotice = (msg: string) => {
+    setSavedNotice(msg);
+    setTimeout(() => setSavedNotice(null), 3200);
+  };
+
+  const handleSaveSession = (forceNewCopy = false) => {
     const cleanTitle = title.trim() || `Training ${teamId} (${date})`;
+    const cleanBlocks = cloneBlocks(blocks, forceNewCopy);
     const payload = {
       teamId,
-      title: cleanTitle,
+      title: forceNewCopy && editingId ? `${cleanTitle} (kopie)` : cleanTitle,
       date,
       durationMin: Math.max(15, totalMinutes),
-      themeIds: selectedThemeIds,
-      blocks,
+      themeIds: [...selectedThemeIds],
+      blocks: cleanBlocks,
     };
-    onCreateTraining(payload);
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 3000);
-    if (alsoPrint) {
-      printVisualTrainingSheet(payload, coachName);
+
+    if (!forceNewCopy && editingId && onUpdateTraining) {
+      onUpdateTraining({ id: editingId, ...payload });
+      showNotice("Wijzigingen opgeslagen op deze training");
+      return;
     }
+
+    onCreateTraining(payload);
+    setEditingId(null);
+    showNotice("Nieuwe training opgeslagen in bibliotheek");
+  };
+
+  const handleConfirmDelete = (id: string) => {
+    onDeleteTraining?.(id);
+    setConfirmDeleteId(null);
+    if (editingId === id) {
+      handleStartNew();
+    }
+    showNotice("Training verwijderd");
   };
 
   return (
@@ -336,19 +503,19 @@ export function TrainingBuilder({
             onClick={() => setView("create")}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition ${
               view === "create"
-                ? "bg-[#0F172A] text-white"
+                ? "bg-[#0F172A] dark:bg-emerald-600 text-white"
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            Nieuwe training samenstellen
+            {editingId ? "Training bewerken" : "Nieuwe training samenstellen"}
           </button>
           <button
             type="button"
             onClick={() => setView("library")}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition ${
               view === "library"
-                ? "bg-[#0F172A] text-white"
+                ? "bg-[#0F172A] dark:bg-emerald-600 text-white"
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
             }`}
           >
@@ -359,11 +526,6 @@ export function TrainingBuilder({
 
         {view === "create" && (
           <div className="flex flex-wrap items-center gap-2">
-            {savedNotice && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Training opgeslagen in bibliotheek
-              </span>
-            )}
             <button
               type="button"
               onClick={() =>
@@ -383,20 +545,63 @@ export function TrainingBuilder({
             >
               <Printer className="w-3.5 h-3.5" /> Voorbeeld / Print PDF
             </button>
+
+            {editingId && onUpdateTraining && (
+              <button
+                type="button"
+                onClick={() => handleSaveSession(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Copy className="w-3.5 h-3.5" /> Opslaan als kopie
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleSaveSession(false)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition"
             >
-              <Save className="w-3.5 h-3.5" /> Training opslaan
+              <Save className="w-3.5 h-3.5" />
+              {editingId && onUpdateTraining ? "Wijzigingen opslaan" : "Training opslaan"}
             </button>
           </div>
         )}
       </div>
 
-      {/* WEERGAVE 1: NIEUWE TRAINING SAMENSTELLEN */}
+      {/* Melding */}
+      {savedNotice && (
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{savedNotice}</span>
+        </div>
+      )}
+
+      {/* WEERGAVE 1: NIEUWE / BESTAANDE TRAINING SAMENSTELLEN */}
       {view === "create" && (
         <div className="space-y-6">
+          {/* Bewerk-banner */}
+          {editingSession && (
+            <div className="glass-card p-3.5 border-l-4 border-l-amber-500 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs">
+                <Pencil className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  Je bewerkt momenteel:{" "}
+                  <strong className="text-slate-900 dark:text-white">
+                    {editingSession.title}
+                  </strong>{" "}
+                  <span className="text-slate-500">({editingSession.date})</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStartNew}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" /> Stoppen &amp; nieuwe training starten
+              </button>
+            </div>
+          )}
+
           {/* Stap 1: Sessiegegevens + VV Thema's + Tijdsbalk */}
           <div className="glass-card p-5 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -439,25 +644,26 @@ export function TrainingBuilder({
             </div>
 
             {/* Proportionele tijdsbalk */}
-            <div className="space-y-1.5">
-              <div className="flex h-2.5 w-full rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 gap-0.5">
-                {blocks.map((blk, idx) => {
-                  const pct = totalMinutes > 0 ? (blk.durationMin / totalMinutes) * 100 : 100 / blocks.length;
-                  const style = getPartStyle(blk.part);
-                  return (
-                    <button
-                      key={blk.id}
-                      type="button"
-                      title={`${blk.part}: ${blk.title} (${blk.durationMin}m)`}
-                      onClick={() => setActiveBlockIdx(idx)}
-                      style={{ width: `${Math.max(8, pct)}%` }}
-                      className={`h-full transition-opacity ${style.bar} ${
-                        idx === safeIdx ? "opacity-100" : "opacity-55 hover:opacity-85"
-                      }`}
-                    />
-                  );
-                })}
-              </div>
+            <div className="flex h-2.5 w-full rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 gap-0.5">
+              {blocks.map((blk, idx) => {
+                const pct =
+                  totalMinutes > 0
+                    ? (blk.durationMin / totalMinutes) * 100
+                    : 100 / Math.max(1, blocks.length);
+                const style = getPartStyle(blk.part);
+                return (
+                  <button
+                    key={blk.id}
+                    type="button"
+                    title={`${blk.part}: ${blk.title} (${blk.durationMin}m)`}
+                    onClick={() => setActiveBlockIdx(idx)}
+                    style={{ width: `${Math.max(8, pct)}%` }}
+                    className={`h-full transition-opacity ${style.bar} ${
+                      idx === safeIdx ? "opacity-100" : "opacity-55 hover:opacity-85"
+                    }`}
+                  />
+                );
+              })}
             </div>
 
             {/* Officiële VV / RBFA Thema's */}
@@ -530,6 +736,7 @@ export function TrainingBuilder({
               <div className="p-5 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
                 <div className="xl:col-span-7">
                   <PitchDesigner
+                    key={currentBlock.id}
                     value={currentBlock.diagram ?? createEmptyDiagram("half")}
                     onChange={(nextDiagram: PitchDiagramData) =>
                       updateBlock(safeIdx, { diagram: nextDiagram })
@@ -538,19 +745,48 @@ export function TrainingBuilder({
                 </div>
 
                 <div className="xl:col-span-5 space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold text-sm">
                       Oefening {safeIdx + 1} invullen
                     </h3>
-                    {blocks.length > 1 && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => handleRemoveBlock(safeIdx)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline"
+                        onClick={() => handleMoveBlock(safeIdx, -1)}
+                        disabled={safeIdx === 0}
+                        title="Naar links verplaatsen"
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> Verwijder oefening
+                        <ArrowLeft className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handleMoveBlock(safeIdx, 1)}
+                        disabled={safeIdx === blocks.length - 1}
+                        title="Naar rechts verplaatsen"
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDuplicateBlock(safeIdx)}
+                        title="Oefening dupliceren"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Kopie
+                      </button>
+                      {blocks.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBlock(safeIdx)}
+                          title="Oefening verwijderen"
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -594,7 +830,7 @@ export function TrainingBuilder({
                             onClick={() => updateBlock(safeIdx, { durationMin: m })}
                             className={`px-2 py-2 rounded-lg text-[11px] font-semibold border ${
                               currentBlock.durationMin === m
-                                ? "bg-emerald-50 border-emerald-400 text-emerald-700"
+                                ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-700 dark:text-emerald-300"
                                 : "border-slate-200 dark:border-slate-700 text-slate-500"
                             }`}
                           >
@@ -670,7 +906,7 @@ export function TrainingBuilder({
             )}
           </div>
 
-          {/* Stap 3: Live Overzicht per Oefening (zoals een echte trainingsfiche) */}
+          {/* Stap 3: Live Overzicht per Oefening */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-bold text-sm">
@@ -754,14 +990,25 @@ export function TrainingBuilder({
       {view === "library" && (
         <div className="space-y-4">
           {trainings.length === 0 ? (
-            <div className="glass-card p-8 text-center text-sm text-slate-500">
-              Nog geen trainingen opgeslagen voor {teamId}.
+            <div className="glass-card p-8 text-center space-y-3">
+              <p className="text-sm text-slate-500">
+                Nog geen trainingen opgeslagen voor {teamId}.
+              </p>
+              <button
+                type="button"
+                onClick={handleStartNew}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+              >
+                <Plus className="w-3.5 h-3.5" /> Eerste training aanmaken
+              </button>
             </div>
           ) : (
             trainings.map((session) => {
               const sessionThemes = RBFA_THEMES.filter((t) =>
                 session.themeIds.includes(t.id)
               );
+              const confirming = confirmDeleteId === session.id;
+
               return (
                 <div key={session.id} className="glass-card p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
@@ -789,13 +1036,62 @@ export function TrainingBuilder({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => printVisualTrainingSheet(session, coachName)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold transition"
-                    >
-                      <Printer className="w-3.5 h-3.5" /> Print / PDF Fiche
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onUpdateTraining && (
+                        <button
+                          type="button"
+                          onClick={() => loadSessionIntoEditor(session, "edit")}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:border-emerald-400 transition"
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-emerald-600" /> Bewerken
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => loadSessionIntoEditor(session, "duplicate")}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:border-slate-400 transition"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Dupliceren
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => printVisualTrainingSheet(session, coachName)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white text-xs font-bold transition"
+                      >
+                        <Printer className="w-3.5 h-3.5" /> Print / PDF
+                      </button>
+
+                      {onDeleteTraining &&
+                        (confirming ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDelete(session.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                            >
+                              Zeker wissen?
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                            >
+                              Annuleer
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(session.id)}
+                            title="Training verwijderen"
+                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ))}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
