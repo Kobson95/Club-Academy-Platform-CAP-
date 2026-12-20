@@ -11,8 +11,9 @@ export type AttendanceStatus = "present" | "injury" | "sick" | "school";
 export interface UserAccount {
   id: string;
   name: string;
-  email: string;
-  password: string;
+  email?: string;
+  password?: string;
+  pin?: string;
   role: UserRole;
   title: string;
   teamId?: AgeGroup;
@@ -36,8 +37,11 @@ export interface Player {
   jerseyNumber: number;
   position: PlayerPosition;
   minutesPlayedSeason: number;
+  minutesPlayed?: number;
+  goals?: number;
+  assists?: number;
   injuryNote?: string;
-  promotionReady: boolean;
+  promotionReady?: boolean;
   evaluations: PlayerEvaluation[];
 }
 
@@ -48,13 +52,13 @@ export interface AttendanceRecord {
 }
 
 export interface TrainingAttachment {
-  fileName: string;
+  name: string;
+  fileName?: string;
   dataUrl: string;
-  mimeType?: string;
-  sizeKb?: number;
-  name?: string;
   type?: string;
+  mimeType?: string;
   size?: number;
+  sizeKb?: number;
 }
 
 export interface TrainingBlock {
@@ -95,14 +99,18 @@ export interface MatchRecord {
   teamId: AgeGroup;
   date: string;
   opponent: string;
-  isHome: boolean;
+  isHome?: boolean;
   scoreFor: number;
   scoreAgainst: number;
-  durationMinutes: number;
-  stats: MatchPlayerStat[];
+  durationMinutes?: number;
+  durationMin?: number;
   starterIds?: string[];
   goalScorerId?: string;
   assistProviderId?: string;
+  goalScorerIds?: string[];
+  assistProviderIds?: string[];
+  minutesByPlayer?: Record<string, number>;
+  stats?: MatchPlayerStat[];
 }
 
 export interface Team {
@@ -116,10 +124,12 @@ export interface Team {
 
 export interface RbfaTheme {
   id: string;
-  category: AgeGroup;
+  category?: AgeGroup;
   phase: string;
   title: string;
-  description: string;
+  description?: string;
+  ageGroups?: AgeGroup[];
+  categories?: AgeGroup[];
 }
 
 export interface AcademyState {
