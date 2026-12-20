@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   HeartPulse,
+  Plus,
   Search,
   Sparkles,
 } from "lucide-react";
@@ -17,13 +18,13 @@ import {
   RadarChart,
   ResponsiveContainer,
 } from "recharts";
-import { TrainingBuilder } from "./TrainingBuilder";
-import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
 import {
-  exportTrainingSheet,
-  getPlayerGrowthScore,
-  getPlayerMinutesPercentage,
-} from "@/lib/store";
+  printVisualTrainingSheet,
+  TrainingBuilder,
+  TrainingUpdatePayload,
+} from "./TrainingBuilder";
+import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
+import { getPlayerGrowthScore, getPlayerMinutesPercentage } from "@/lib/store";
 import {
   AcademyState,
   AgeGroup,
@@ -63,6 +64,8 @@ interface Props {
     blocks: TrainingBlock[];
     attachment?: TrainingAttachment;
   }) => void;
+  onUpdateTraining?: (input: TrainingUpdatePayload) => void;
+  onDeleteTraining?: (trainingId: string) => void;
   onLogMatch: (
     teamId: AgeGroup,
     opponent: string,
@@ -109,11 +112,14 @@ export function TrainerView({
   onTabChange,
   onAttendanceChange,
   onCreateTraining,
+  onUpdateTraining,
+  onDeleteTraining,
   onLogMatch,
   onAddEvaluation,
 }: Props) {
   const [teamId, setTeamId] = useState<AgeGroup>(lockedTeamId ?? "U15");
   const [localTab, setLocalTab] = useState<TrainerSection>("attendance");
+  const [editSessionId, setEditSessionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState<FilterStatus>("all");
   const [savedBanner, setSavedBanner] = useState(false);
@@ -219,6 +225,7 @@ export function TrainerView({
 
   const handleTeamSwitch = (nextTeam: AgeGroup) => {
     setTeamId(nextTeam);
+    setEditSessionId(null);
     setFilterStatus("all");
     setSearchQuery("");
     const nextPlayers = state.players.filter((p) => p.teamId === nextTeam);
@@ -323,7 +330,7 @@ export function TrainerView({
                   onClick={() => handleTeamSwitch(g)}
                   className={`px-3 py-1.5 rounded-md text-xs font-bold transition ${
                     team.id === g
-                      ? "bg-[#0F172A] text-white"
+                      ? "bg-[#0F172A] dark:bg-emerald-600 text-white"
                       : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
@@ -337,17 +344,20 @@ export function TrainerView({
             <>
               <button
                 type="button"
-                onClick={() => setTab("trainings")}
+                onClick={() => {
+                  setEditSessionId(activeTraining.id);
+                  setTab("trainings");
+                }}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 Sessie wijzigen
               </button>
               <button
                 type="button"
-                onClick={() => exportTrainingSheet(activeTraining, team.coachName)}
+                onClick={() => printVisualTrainingSheet(activeTraining, team.coachName)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                <Download className="w-3.5 h-3.5" /> Download Fiche
+                <Download className="w-3.5 h-3.5" /> Download Fiche (PDF)
               </button>
               <button
                 type="button"
@@ -355,7 +365,7 @@ export function TrainerView({
                   setSavedBanner(true);
                   setTimeout(() => setSavedBanner(false), 2500);
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold"
+                className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white text-xs font-bold"
               >
                 {savedBanner ? "✓ Opgeslagen!" : "✓ Opslaan & Afronden"}
               </button>
@@ -506,6 +516,22 @@ export function TrainerView({
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB: AANWEZIGHEID & RPE — lege staat */}
+      {tab === "attendance" && !activeTraining && (
+        <div className="glass-card p-8 text-center space-y-3">
+          <p className="text-sm text-slate-500">
+            Er is nog geen training aanwezig voor {team.name}. Maak eerst een training aan om aanwezigheden en RPE te registreren.
+          </p>
+          <button
+            type="button"
+            onClick={() => setTab("trainings")}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+          >
+            <Plus className="w-3.5 h-3.5" /> Training aanmaken
+          </button>
         </div>
       )}
 
@@ -789,7 +815,7 @@ export function TrainerView({
               <button
                 type="button"
                 onClick={() => setTab("match")}
-                className="px-4 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white font-bold"
+                className="px-4 py-2 rounded-lg bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold"
               >
                 Volgende: Wedstrijd &amp; minuten →
               </button>
@@ -804,7 +830,11 @@ export function TrainerView({
           teamId={team.id}
           coachName={team.coachName}
           trainings={teamTrainings}
+          editSessionId={editSessionId}
+          onClearEditSession={() => setEditSessionId(null)}
           onCreateTraining={onCreateTraining}
+          onUpdateTraining={onUpdateTraining}
+          onDeleteTraining={onDeleteTraining}
         />
       )}
 
@@ -922,7 +952,7 @@ export function TrainerView({
             <div className="flex items-center gap-3">
               <button
                 type="submit"
-                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
               >
                 Wedstrijd opslaan
               </button>
@@ -1051,7 +1081,7 @@ export function TrainerView({
                   setEvalSavedMsg(true);
                   setTimeout(() => setEvalSavedMsg(false), 2500);
                 }}
-                className="flex-1 py-3 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition"
+                className="flex-1 py-3 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
               >
                 Nieuwe evaluatie opslaan
               </button>
