@@ -1,7 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { BookOpen, Calendar, ClipboardCheck, HeartPulse, LogOut, RotateCcw, Shield, Trophy, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  BookOpen,
+  Calendar,
+  ClipboardCheck,
+  HeartPulse,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  RotateCcw,
+  Shield,
+  Trophy,
+  X,
+} from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { TrainerView } from "@/components/TrainerView";
@@ -27,15 +39,33 @@ import {
   UserAccount,
 } from "@/lib/types";
 
+type AppSection = "dashboard" | "attendance" | "trainings" | "match" | "pop" | "medical";
+
+function getInitials(name: string): string {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
 export default function HomePage() {
   const [state, setState] = useState<AcademyState | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
+  const [section, setSection] = useState<AppSection>("dashboard");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
-    setState(loadLocalState());
-    setUser(loadStoredUser());
+    const loadedState = loadLocalState();
+    const loadedUser = loadStoredUser();
+    setState(loadedState);
+    setUser(loadedUser);
+    if (loadedUser) {
+      setSection(loadedUser.role === "tvjo" ? "dashboard" : "attendance");
+    }
     setReady(true);
   }, []);
 
@@ -45,9 +75,38 @@ export default function HomePage() {
     else root.classList.remove("dark");
   }, [dark]);
 
+  const scopedPlayers = useMemo(() => {
+    if (!state || !user) return [];
+    return user.role === "trainer" && user.teamId
+      ? state.players.filter((p) => p.teamId === user.teamId)
+      : state.players;
+  }, [state, user]);
+
+  const scopedTrainings = useMemo(() => {
+    if (!state || !user) return [];
+    return user.role === "trainer" && user.teamId
+      ? state.trainings.filter((t) => t.teamId === user.teamId)
+      : state.trainings;
+  }, [state, user]);
+
+  const scopedInjuryCount = useMemo(() => {
+    return scopedPlayers.filter((p) => Boolean(p.injuryNote)).length;
+  }, [scopedPlayers]);
+
   const commit = (next: AcademyState) => {
     setState(next);
     void syncStateToApi(next);
+  };
+
+  const handleSelectSection = (nextSection: AppSection) => {
+    setSection(nextSection);
+    setMobileMenuOpen(false);
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    saveStoredUser(null);
+    setMobileMenuOpen(false);
   };
 
   if (!ready || !state) {
@@ -64,155 +123,220 @@ export default function HomePage() {
         onLogin={(loggedIn) => {
           setUser(loggedIn);
           saveStoredUser(loggedIn);
+          setSection(loggedIn.role === "tvjo" ? "dashboard" : "attendance");
         }}
       />
     );
   }
 
-  return (
-    <div className="min-h-screen flex bg-tactical-blueprint text-[#090E1C] dark:text-slate-100">
-      {/* Vaste Donkere Linker Sidebar */}
-      <aside className="w-64 shrink-0 bg-[#070C18] text-slate-300 border-r border-slate-800/70 p-4 flex flex-col justify-between hidden md:flex">
-        <div className="space-y-6">
-          {/* Logo */}
-          <div className="flex items-center gap-2.5 px-1">
+  const navItems: Array<{
+    id: AppSection;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+    badgeTone?: "neutral" | "danger";
+  }> = [
+    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { id: "attendance", label: "Aanwezigheid & Belasting", icon: Calendar },
+    {
+      id: "trainings",
+      label: "Trainingsplanner & VV",
+      icon: BookOpen,
+      badge: scopedTrainings.length,
+      badgeTone: "neutral",
+    },
+    { id: "match", label: "Wedstrijden & Minuten", icon: Trophy },
+    {
+      id: "pop",
+      label: user.role === "tvjo" ? "Talenten & Doorstroom" : "POP Evaluaties",
+      icon: ClipboardCheck,
+      badge: scopedPlayers.length,
+      badgeTone: "neutral",
+    },
+    {
+      id: "medical",
+      label: "Medisch & Kinesitherapie",
+      icon: HeartPulse,
+      badge: scopedInjuryCount,
+      badgeTone: scopedInjuryCount > 0 ? "danger" : "neutral",
+    },
+  ];
+
+  const sidebarContent = (
+    <>
+      <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        {/* Logo */}
+        <div className="flex items-center justify-between px-1">
+          <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-[#10B981]">
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <div className="font-bold text-white tracking-tight text-sm">CAP ACADEMY</div>
-              <div className="text-[9px] text-emerald-400 font-semibold tracking-wider uppercase">
+              <div className="font-bold text-white tracking-tight text-sm leading-none">
+                CAP ACADEMY
+              </div>
+              <div className="text-[9px] text-emerald-400 font-semibold tracking-wider uppercase mt-1">
                 Jeugdopleiding &amp; Performance
               </div>
             </div>
           </div>
-
-          {/* Team / Club Selector */}
-          <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/60">
-            <div className="text-[10px] text-slate-500 font-semibold uppercase">Huidig Team</div>
-            <div className="text-xs font-bold text-white mt-0.5">
-              {user.role === "tvjo" ? "Clubbreed Opleiding" : `${user.teamId} Interprovinciaal`}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {user.role === "tvjo" ? "Jan De Ridder (TVJO)" : "Kevin De Smet · 14 Spelers"}
-            </div>
-          </div>
-
-          {/* Navigatie */}
-          <nav className="space-y-1">
-            <div className="px-2 text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-              Navigatie
-            </div>
-
-            <button
-              type="button"
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold bg-slate-900/30 hover:bg-slate-800/40 text-slate-400 transition"
-            >
-              <Users className="w-4 h-4" /> Dashboard
-            </button>
-
-            <button
-              type="button"
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold bg-[#10B981]/15 text-white border-l-2 border-l-[#10B981]"
-            >
-              <div className="flex items-center gap-2.5">
-                <Calendar className="w-4 h-4 text-[#10B981]" />
-                Aanwezigheid &amp; Belasting
-              </div>
-              <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-            </button>
-
-            <button
-              type="button"
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:bg-slate-800/40 hover:text-white transition"
-            >
-              <div className="flex items-center gap-2.5">
-                <BookOpen className="w-4 h-4" />
-                Trainingsplanner &amp; VV
-              </div>
-              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-bold">3</span>
-            </button>
-
-            <button
-              type="button"
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:bg-slate-800/40 hover:text-white transition"
-            >
-              <Trophy className="w-4 h-4" /> Wedstrijden &amp; Minuten
-            </button>
-
-            <button
-              type="button"
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:bg-slate-800/40 hover:text-white transition"
-            >
-              <div className="flex items-center gap-2.5">
-                <ClipboardCheck className="w-4 h-4" />
-                POP Evaluaties &amp; Talenten
-              </div>
-              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-bold">14</span>
-            </button>
-
-            <button
-              type="button"
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold text-slate-400 hover:bg-slate-800/40 hover:text-white transition"
-            >
-              <div className="flex items-center gap-2.5">
-                <HeartPulse className="w-4 h-4" />
-                Medisch &amp; Kinesitherapie
-              </div>
-              <span className="px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-400 text-[9px] font-bold">1</span>
-            </button>
-          </nav>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="md:hidden p-1.5 rounded-lg text-slate-400 hover:text-white"
+            aria-label="Sluit menu"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Gebruikersprofiel onderaan */}
-        <div className="pt-4 border-t border-slate-800/60 space-y-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#10B981] text-[#070C18] flex items-center justify-center text-xs font-bold">
-              KD
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-white truncate">{user.name}</div>
-              <div className="text-[10px] text-slate-400 truncate">{user.title}</div>
-            </div>
+        {/* Team / Club context */}
+        <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800/70">
+          <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-wide">
+            {user.role === "tvjo" ? "Overzicht" : "Huidig Team"}
           </div>
-
-          <div className="flex items-center justify-between gap-1">
-            <ThemeToggle dark={dark} onToggle={() => setDark((d) => !d)} />
-            <button
-              type="button"
-              onClick={() => setState(resetDemoState())}
-              title="Reset data"
-              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUser(null);
-                saveStoredUser(null);
-              }}
-              className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-400 hover:text-white transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+          <div className="text-xs font-bold text-white mt-0.5">
+            {user.role === "tvjo" ? "Clubbrede Opleiding" : `${user.teamId} · ${scopedPlayers.length} Spelers`}
           </div>
-
-          <div className="text-[9px] text-slate-500 text-center">
-            Vercel · Live Cloud Sync ✓
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+            {user.name} · {user.role === "tvjo" ? "TVJO" : "Trainer"}
           </div>
         </div>
+
+        {/* Navigatie */}
+        <nav className="space-y-1">
+          <div className="px-2 text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+            Navigatie
+          </div>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectSection(item.id)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition text-left ${
+                  active
+                    ? "font-bold bg-[#10B981]/15 text-white border-l-2 border-l-[#10B981]"
+                    : "font-semibold text-slate-400 hover:bg-slate-800/50 hover:text-white border-l-2 border-l-transparent"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? "text-[#10B981]" : ""}`} />
+                  <span className="truncate">{item.label}</span>
+                </div>
+                {typeof item.badge === "number" ? (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                      item.badgeTone === "danger"
+                        ? "bg-rose-950/80 text-rose-300"
+                        : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                ) : active ? (
+                  <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Profiel & Uitloggen altijd zichtbaar onderaan */}
+      <div className="shrink-0 p-4 border-t border-slate-800/70 space-y-3 bg-[#070C18]">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#10B981] text-[#070C18] flex items-center justify-center text-xs font-bold shrink-0">
+            {getInitials(user.name)}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white truncate">{user.name}</div>
+            <div className="text-[10px] text-slate-400 truncate">{user.title}</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <ThemeToggle dark={dark} onToggle={() => setDark((d) => !d)} />
+          <button
+            type="button"
+            onClick={() => setState(resetDemoState())}
+            title="Reset demo-data"
+            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200 hover:text-white text-[11px] font-semibold transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Uitloggen
+          </button>
+        </div>
+      </div>
+    </>
+  );
+
+  const showTvjoView =
+    user.role === "tvjo" && (section === "dashboard" || section === "pop" || section === "medical");
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-tactical-blueprint text-[#090E1C] dark:text-slate-100">
+      {/* Mobiele topbar */}
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#070C18] text-white border-b border-slate-800">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-[#10B981]">
+            <Shield className="w-4 h-4" />
+          </div>
+          <span className="font-bold text-sm tracking-tight">CAP ACADEMY</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-semibold"
+        >
+          <Menu className="w-4 h-4" />
+          Menu
+        </button>
+      </header>
+
+      {/* Mobiel schuifmenu */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-50 w-72 max-w-[85vw] h-full bg-[#070C18] text-slate-300 border-r border-slate-800 flex flex-col">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Vaste Desktop Sidebar */}
+      <aside className="w-64 shrink-0 h-screen sticky top-0 bg-[#070C18] text-slate-300 border-r border-slate-800/70 hidden md:flex flex-col">
+        {sidebarContent}
       </aside>
 
-      {/* Main Content Paneel */}
-      <main className="flex-1 min-w-0 p-4 lg:p-6 overflow-y-auto">
-        {user.role === "trainer" ? (
+      {/* Hoofdwerkruimte */}
+      <main className="flex-1 min-w-0 p-4 lg:p-6">
+        {showTvjoView ? (
+          <TvjoView state={state} section={section} onNavigate={handleSelectSection} />
+        ) : (
           <TrainerView
             state={state}
-            lockedTeamId={user.teamId}
-            onAttendanceChange={(trainingId: string, playerId: string, status: AttendanceStatus, rpe: number) =>
-              commit(updateAttendanceRecord(state, trainingId, playerId, status, rpe))
-            }
+            lockedTeamId={user.role === "trainer" ? user.teamId : undefined}
+            activeTab={section}
+            onTabChange={handleSelectSection}
+            onAttendanceChange={(
+              trainingId: string,
+              playerId: string,
+              status: AttendanceStatus,
+              rpe: number
+            ) => commit(updateAttendanceRecord(state, trainingId, playerId, status, rpe))}
             onCreateTraining={(input: {
               teamId: AgeGroup;
               title: string;
@@ -246,12 +370,11 @@ export default function HomePage() {
                 )
               )
             }
-            onAddEvaluation={(playerId: string, evalInput: Omit<PlayerEvaluation, "id" | "date">) =>
-              commit(addEvaluation(state, playerId, evalInput))
-            }
+            onAddEvaluation={(
+              playerId: string,
+              evalInput: Omit<PlayerEvaluation, "id" | "date">
+            ) => commit(addEvaluation(state, playerId, evalInput))}
           />
-        ) : (
-          <TvjoView state={state} />
         )}
       </main>
     </div>
