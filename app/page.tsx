@@ -17,6 +17,7 @@ import {
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { TrainerView } from "@/components/TrainerView";
+import { TrainingUpdatePayload } from "@/components/TrainingBuilder";
 import { TvjoView } from "@/components/TvjoView";
 import {
   addEvaluation,
@@ -96,6 +97,39 @@ export default function HomePage() {
   const commit = (next: AcademyState) => {
     setState(next);
     void syncStateToApi(next);
+  };
+
+  const handleUpdateTraining = (updated: TrainingUpdatePayload) => {
+    if (!state) return;
+    const next: AcademyState = {
+      ...state,
+      trainings: state.trainings.map((t) =>
+        t.id === updated.id
+          ? {
+              ...t,
+              title: updated.title,
+              date: updated.date,
+              durationMin: updated.durationMin,
+              themeIds: updated.themeIds,
+              blocks: updated.blocks,
+            }
+          : t
+      ),
+      teams: state.teams.map((tm) =>
+        tm.id === updated.teamId
+          ? { ...tm, lastUpdatedIso: new Date().toISOString() }
+          : tm
+      ),
+    };
+    commit(next);
+  };
+
+  const handleDeleteTraining = (trainingId: string) => {
+    if (!state) return;
+    commit({
+      ...state,
+      trainings: state.trainings.filter((t) => t.id !== trainingId),
+    });
   };
 
   const handleSelectSection = (nextSection: AppSection) => {
@@ -346,6 +380,8 @@ export default function HomePage() {
               blocks: TrainingBlock[];
               attachment?: TrainingAttachment;
             }) => commit(addTrainingSession(state, input))}
+            onUpdateTraining={handleUpdateTraining}
+            onDeleteTraining={handleDeleteTraining}
             onLogMatch={(
               teamId: AgeGroup,
               opponent: string,
