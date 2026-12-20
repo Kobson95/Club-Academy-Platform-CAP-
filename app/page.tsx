@@ -16,7 +16,11 @@ import {
 } from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { TrainerView } from "@/components/TrainerView";
+import {
+  MatchUpdatePayload,
+  PlayerSavePayload,
+  TrainerView,
+} from "@/components/TrainerView";
 import { TrainingUpdatePayload } from "@/components/TrainingBuilder";
 import { TvjoView } from "@/components/TvjoView";
 import {
@@ -34,6 +38,7 @@ import {
   AcademyState,
   AgeGroup,
   AttendanceStatus,
+  Player,
   PlayerEvaluation,
   TrainingAttachment,
   TrainingBlock,
@@ -129,6 +134,174 @@ export default function HomePage() {
     commit({
       ...state,
       trainings: state.trainings.filter((t) => t.id !== trainingId),
+    });
+  };
+
+  const handleSavePlayer = (payload: PlayerSavePayload) => {
+    if (!state) return;
+    const cleanNote = payload.injuryNote?.trim() || undefined;
+    const nowIso = new Date().toISOString();
+
+    if (payload.id) {
+      const existing = state.players.find((p) => p.id === payload.id);
+      const hadInjury = Boolean(existing?.injuryNote);
+      const hasInjury = Boolean(cleanNote);
+      const latestTeamTrainingId = state.trainings.find(
+        (t) => t.teamId === payload.teamId
+      )?.id;
+
+      const nextTrainings =
+        latestTeamTrainingId && hadInjury !== hasInjury
+          ? state.trainings.map((t) => {
+              if (t.id !== latestTeamTrainingId) return t;
+              const recExists = t.records.some((r) => r.playerId === payload.id);
+              const nextRecords = recExists
+                ? t.records.map((r) => {
+                    if (r.playerId !== payload.id) return r;
+                    if (hasInjury) return { ...r, status: "injury" as AttendanceStatus };
+                    if (r.status === "injury") return { ...r, status: "present" as AttendanceStatus };
+                    return r;
+                  })
+                : [
+                    ...t.records,
+                    {
+                      playerId: payload.id!,
+                      status: (hasInjury ? "injury" : "present") as AttendanceStatus,
+                      rpe: 6,
+                    },
+                  ];
+              return { ...t, records: nextRecords };
+            })
+          : state.trainings;
+
+      commit({
+        ...state,
+        players: state.players.map((p) =>
+          p.id === payload.id
+            ? {
+                ...p,
+                name: payload.name.trim(),
+                jerseyNumber: payload.jerseyNumber,
+                position: payload.position,
+                minutesPlayedSeason: payload.minutesPlayedSeason,
+                injuryNote: cleanNote,
+                promotionReady: payload.promotionReady,
+              }
+            : p
+        ),
+        trainings: nextTrainings,
+        teams: state.teams.map((tm) =>
+          tm.id === payload.teamId ? { ...tm, lastUpdatedIso: nowIso } : tm
+        ),
+      });
+      return;
+    }
+
+    const newId = `p-${payload.teamId.toLowerCase()}-${Date.now()}`;
+    const newPlayer: Player = {
+      id: newId,
+      teamId: payload.teamId,
+      name: payload.name.trim(),
+      jerseyNumber: payload.jerseyNumber,
+      position: payload.position,
+      minutesPlayedSeason: payload.minutesPlayedSeason,
+      injuryNote: cleanNote,
+      promotionReady: payload.promotionReady,
+      evaluations: [],
+    };
+
+    commit({
+      ...state,
+      players: [...state.players, newPlayer],
+      trainings: state.trainings.map((t) =>
+        t.teamId === payload.teamId
+          ? {
+              ...t,
+              records: [
+                ...t.records,
+                {
+                  playerId: newId,
+                  status: (cleanNote ? "injury" : "present") as AttendanceStatus,
+                  rpe: 6,
+                },
+              ],
+            }
+          : t
+      ),
+      teams: state.teams.map((tm) =>
+        tm.id === payload.teamId ? { ...tm, lastUpdatedIso: nowIso } : tm
+      ),
+    });
+  };
+
+  const handleDeletePlayer = (playerId: string) => {
+    if (!state) return;
+    commit({
+      ...state,
+      players: state.players.filter((p) => p.id !== playerId),
+      trainings: state.trainings.map((t) => ({
+        ...t,
+        records: t.records.filter((r) => r.playerId !== playerId),
+      })),
+      matches: state.matches.map((m) => ({
+        ...m,
+        stats: (m.stats ?? []).filter((s) => s.playerId !== playerId),
+      })),
+    });
+  };
+
+  const handleUpdateMatch = (updated: MatchUpdatePayload) => {
+    if (!state) return;
+    commit({
+      ...state,
+      matches: state.matches.map((m) =>
+        m.id === updated.id
+          ? {
+              ...m,
+              date: updated.date,
+              opponent: updated.opponent,
+              isHome: updated.isHome,
+              scoreFor: updated.scoreFor,
+              scoreAgainst: updated.scoreAgainst,
+            }
+          : m
+      ),
+    });
+  };
+
+  const handleDeleteMatch = (matchId: string) => {
+    if (!state) return;
+    const matchToRemove = state.matches.find((m) => m.id === matchId);
+    if (!matchToRemove) return;
+
+    const minutesToSubtract = new Map<string, number>();
+    for (const stat of matchToRemove.stats ?? []) {
+      minutesToSubtract.set(
+        stat.playerId,
+        (minutesToSubtract.get(stat.playerId) ?? 0) + (stat.minutes || 0)
+      );
+    }
+
+    commit({
+      ...state,
+      matches: state.matches.filter((m) => m.id !== matchId),
+      teams: state.teams.map((tm) =>
+        tm.id === matchToRemove.teamId
+          ? {
+              ...tm,
+              seasonMatchesPlayed: Math.max(0, tm.seasonMatchesPlayed - 1),
+              lastUpdatedIso: new Date().toISOString(),
+            }
+          : tm
+      ),
+      players: state.players.map((p) => {
+        const sub = minutesToSubtract.get(p.id) ?? 0;
+        if (sub === 0) return p;
+        return {
+          ...p,
+          minutesPlayedSeason: Math.max(0, p.minutesPlayedSeason - sub),
+        };
+      }),
     });
   };
 
@@ -382,6 +555,8 @@ export default function HomePage() {
             }) => commit(addTrainingSession(state, input))}
             onUpdateTraining={handleUpdateTraining}
             onDeleteTraining={handleDeleteTraining}
+            onSavePlayer={handleSavePlayer}
+            onDeletePlayer={handleDeletePlayer}
             onLogMatch={(
               teamId: AgeGroup,
               opponent: string,
@@ -406,6 +581,8 @@ export default function HomePage() {
                 )
               )
             }
+            onUpdateMatch={handleUpdateMatch}
+            onDeleteMatch={handleDeleteMatch}
             onAddEvaluation={(
               playerId: string,
               evalInput: Omit<PlayerEvaluation, "id" | "date">
