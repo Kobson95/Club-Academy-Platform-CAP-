@@ -4,6 +4,40 @@ export type AgeGroup = "U13" | "U15" | "U17";
 
 export type AttendanceStatus = "present" | "injury" | "sick" | "school";
 
+export type RbfaPhase = "B+" | "B-" | "O+" | "O-";
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  password: string;
+  role: Role;
+  teamId?: AgeGroup; // Alleen voor trainers
+  title: string;
+}
+
+export interface RbfaTheme {
+  id: string;
+  category: AgeGroup;
+  phase: RbfaPhase;
+  title: string;
+  description: string;
+}
+
+export interface TrainingBlock {
+  id: string;
+  part: "Opwarming" | "Kern 1" | "Kern 2" | "Wedstrijdvorm";
+  title: string;
+  durationMin: number;
+  coachingPoints: string;
+}
+
+export interface TrainingAttachment {
+  fileName: string;
+  fileType: string;
+  dataUrl: string;
+}
+
 export interface Team {
   id: AgeGroup;
   name: string;
@@ -32,7 +66,7 @@ export interface Player {
   minutesPlayedSeason: number;
   injuryNote?: string;
   promotionReady: boolean;
-  evaluations: PlayerEvaluation[]; // Chronologisch: oud -> nieuw
+  evaluations: PlayerEvaluation[];
 }
 
 export interface AttendanceRecord {
@@ -46,6 +80,10 @@ export interface TrainingSession {
   teamId: AgeGroup;
   date: string;
   title: string;
+  durationMin: number;
+  themeIds: string[];
+  blocks: TrainingBlock[];
+  attachment?: TrainingAttachment;
   records: AttendanceRecord[];
 }
 
