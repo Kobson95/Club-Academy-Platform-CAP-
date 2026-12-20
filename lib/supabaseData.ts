@@ -1,0 +1,1044 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { RBFA_THEMES } from "./rbfaThemes";
+import type {
+  AcademyState,
+  AgeGroup,
+  AttendanceRecord,
+  AttendanceStatus,
+  MatchRecord,
+  Player,
+  PlayerEvaluation,
+  PlayerPosition,
+  Team,
+  TrainingAttachment,
+  TrainingBlock,
+  TrainingSession,
+} from "./types";
+
+// Pas deze 2 constanten alleen aan als jouw Postgres CHECK-constraint andere waarden gebruikt
+const AVAILABILITY_FIT = "available";
+const AVAILABILITY_INJURED = "injured";
+
+export interface TeamMapping {
+  uuidByAgeGroup: Partial<Record<AgeGroup, string>>;
+  ageGroupByUuid: Record<string, AgeGroup>;
+}
+
+export interface ThemeMapping {
+  uuidByFrontendId: Record<string, string>;
+  frontendIdByUuid: Record<string, string>;
+}
+
+export interface LoadedAcademyData {
+  state: AcademyState;
+  teamMapping: TeamMapping;
+  themeMapping: ThemeMapping;
+}
+
+export interface SavePlayerInput {
+  id?: string;
+  teamId: AgeGroup;
+  name: string;
+  jerseyNumber: number;
+  position: PlayerPosition;
+  minutesPlayedSeason: number;
+  injuryNote?: string;
+  promotionReady: boolean;
+}
+
+export interface CreateTrainingInput {
+  teamId: AgeGroup;
+  title: string;
+  date: string;
+  durationMin: number;
+  themeIds: string[];
+  blocks: TrainingBlock[];
+  attachment?: TrainingAttachment;
+}
+
+export interface UpdateTrainingInput {
+  id: string;
+  teamId: AgeGroup;
+  title: string;
+  date: string;
+  durationMin: number;
+  themeIds: string[];
+  blocks: TrainingBlock[];
+}
+
+export interface UpdateMatchInput {
+  id: string;
+  date: string;
+  opponent: string;
+  isHome: boolean;
+  scoreFor: number;
+  scoreAgainst: number;
+}
+
+interface MatchStatView {
+  playerId: string;
+  starter: boolean;
+  minutes: number;
+  goals: number;
+  assists: number;
+}
+
+type HydratedMatchRecord = MatchRecord & {
+  isHome: boolean;
+  stats: MatchStatView[];
+};
+
+interface DbTeamRow {
+  id: string;
+  age_group: string;
+  name: string;
+  coach_name: string | null;
+  match_duration_minutes: number;
+  season_matches_played: number;
+  last_updated_at: string;
+}
+
+interface DbPlayerRow {
+  id: string;
+  team_id: string;
+  full_name: string;
+  jersey_number: number | null;
+  position: string;
+  minutes_played_season: number;
+  availability_status: string;
+  availability_note: string | null;
+  promotion_ready: boolean;
+}
+
+interface DbThemeRow {
+  id: string;
+  age_group: string;
+  phase: string;
+  title: string;
+}
+
+interface DbTrainingRow {
+  id: string;
+  team_id: string;
+  training_date: string;
+  title: string;
+  duration_min: number;
+  blocks: unknown;
+  attachment_path: string | null;
+  attachment_name: string | null;
+  created_at: string;
+}
+
+interface DbTrainingThemeRow {
+  training_id: string;
+  theme_id: string;
+}
+
+interface DbAttendanceRow {
+  training_id: string;
+  player_id: string;
+  status: string;
+  rpe: number;
+}
+
+interface DbMatchRow {
+  id: string;
+  team_id: string;
+  match_date: string;
+  opponent: string;
+  is_home: boolean;
+  score_for: number;
+  score_against: number;
+  duration_minutes: number;
+}
+
+interface DbMatchStatRow {
+  match_id: string;
+  player_id: string;
+  starter: boolean;
+  minutes: number;
+  goals: number;
+  assists: number;
+}
+
+interface DbEvaluationRow {
+  id: string;
+  player_id: string;
+  eval_date: string;
+  technical: number;
+  tactical: number;
+  physical: number;
+  mental: number;
+  focus_point: string;
+  notes: string | null;
+  created_at: string;
+}
+
+export function parseAgeGroup(value?: string | null): AgeGroup | undefined {
+  if (!value) return undefined;
+  const upper = value.trim().toUpperCase();
+  if (upper.includes("U13")) return "U13";
+  if (upper.includes("U15")) return "U15";
+  if (upper.includes("U17")) return "U17";
+  return undefined;
+}
+
+function normalizePosition(value: string): PlayerPosition {
+  const upper = value.trim().toUpperCase();
+  if (upper === "GK" || upper === "DEF" || upper === "MID" || upper === "FWD") {
+    return upper;
+  }
+  return "MID";
+}
+
+function normalizeAttendanceStatus(value: string): AttendanceStatus {
+  if (value === "present" || value === "injury" || value === "sick" || value === "school") {
+    return value;
+  }
+  return "present";
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isInjuredStatus(status?: string | null): boolean {
+  if (!status) return false;
+  const lower = status.trim().toLowerCase();
+  return lower !== "available" && lower !== "fit";
+}
+
+function buildThemeMapping(rows: DbThemeRow[]): ThemeMapping {
+  const uuidByFrontendId: Record<string, string> = {};
+  const frontendIdByUuid: Record<string, string> = {};
+
+  for (const row of rows) {
+    const rowGroup = parseAgeGroup(row.age_group);
+    const rowTitle = row.title.trim().toLowerCase();
+    const rowPhase = row.phase.trim().toUpperCase();
+
+    const exact = RBFA_THEMES.find((t) => {
+      const cat = t.category ?? t.ageGroups?.[0] ?? t.categories?.[0];
+      return (
+        cat === rowGroup &&
+        t.phase.trim().toUpperCase() === rowPhase &&
+        t.title.trim().toLowerCase() === rowTitle
+      );
+    });
+
+    const fallback =
+      exact ??
+      RBFA_THEMES.find((t) => {
+        const cat = t.category ?? t.ageGroups?.[0] ?? t.categories?.[0];
+        return cat === rowGroup && t.title.trim().toLowerCase() === rowTitle;
+      });
+
+    if (fallback) {
+      uuidByFrontendId[fallback.id] = row.id;
+      frontendIdByUuid[row.id] = fallback.id;
+    } else {
+      frontendIdByUuid[row.id] = row.id;
+    }
+  }
+
+  return { uuidByFrontendId, frontendIdByUuid };
+}
+
+function resolveThemeUuids(themeIds: string[], themeMapping: ThemeMapping): string[] {
+  const unique = new Set<string>();
+  for (const id of themeIds) {
+    const mapped = themeMapping.uuidByFrontendId[id];
+    if (mapped) {
+      unique.add(mapped);
+    } else if (isUuid(id)) {
+      unique.add(id);
+    }
+  }
+  return Array.from(unique);
+}
+
+function getCurrentPeriodLabel(dateIso: string): string {
+  const d = new Date(`${dateIso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return "Evaluatie";
+  const month = d.getUTCMonth() + 1;
+  const year = d.getUTCFullYear();
+  const quarter = Math.ceil(month / 3);
+  return `Q${quarter} ${year}`;
+}
+
+async function touchTeamTimestamp(supabase: SupabaseClient, teamUuid: string): Promise<void> {
+  await supabase
+    .from("teams")
+    .update({ last_updated_at: new Date().toISOString() })
+    .eq("id", teamUuid);
+}
+
+export async function loadAcademyData(
+  supabase: SupabaseClient,
+  clubId: string
+): Promise<LoadedAcademyData> {
+  const [
+    teamsRes,
+    playersRes,
+    themesRes,
+    trainingsRes,
+    attendanceRes,
+    matchesRes,
+    matchStatsRes,
+    evalsRes,
+  ] = await Promise.all([
+    supabase
+      .from("teams")
+      .select(
+        "id, age_group, name, coach_name, match_duration_minutes, season_matches_played, last_updated_at"
+      )
+      .eq("club_id", clubId)
+      .order("age_group", { ascending: true }),
+    supabase
+      .from("players")
+      .select(
+        "id, team_id, full_name, jersey_number, position, minutes_played_season, availability_status, availability_note, promotion_ready"
+      )
+      .eq("club_id", clubId)
+      .order("jersey_number", { ascending: true }),
+    supabase
+      .from("development_themes")
+      .select("id, age_group, phase, title")
+      .or(`club_id.is.null,club_id.eq.${clubId}`),
+    supabase
+      .from("trainings")
+      .select(
+        "id, team_id, training_date, title, duration_min, blocks, attachment_path, attachment_name, created_at"
+      )
+      .eq("club_id", clubId)
+      .order("training_date", { ascending: false })
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("attendance_records")
+      .select("training_id, player_id, status, rpe")
+      .eq("club_id", clubId),
+    supabase
+      .from("matches")
+      .select(
+        "id, team_id, match_date, opponent, is_home, score_for, score_against, duration_minutes"
+      )
+      .eq("club_id", clubId)
+      .order("match_date", { ascending: false }),
+    supabase
+      .from("match_stats")
+      .select("match_id, player_id, starter, minutes, goals, assists")
+      .eq("club_id", clubId),
+    supabase
+      .from("player_evaluations")
+      .select(
+        "id, player_id, eval_date, technical, tactical, physical, mental, focus_point, notes, created_at"
+      )
+      .eq("club_id", clubId)
+      .order("eval_date", { ascending: true })
+      .order("created_at", { ascending: true }),
+  ]);
+
+  if (teamsRes.error) throw new Error(`Ploegen laden mislukt: ${teamsRes.error.message}`);
+  if (playersRes.error) throw new Error(`Spelers laden mislukt: ${playersRes.error.message}`);
+  if (themesRes.error) throw new Error(`Thema's laden mislukt: ${themesRes.error.message}`);
+  if (trainingsRes.error) throw new Error(`Trainingen laden mislukt: ${trainingsRes.error.message}`);
+  if (attendanceRes.error) {
+    throw new Error(`Aanwezigheden laden mislukt: ${attendanceRes.error.message}`);
+  }
+  if (matchesRes.error) throw new Error(`Wedstrijden laden mislukt: ${matchesRes.error.message}`);
+  if (matchStatsRes.error) {
+    throw new Error(`Wedstrijdstatistieken laden mislukt: ${matchStatsRes.error.message}`);
+  }
+  if (evalsRes.error) throw new Error(`Evaluaties laden mislukt: ${evalsRes.error.message}`);
+
+  const dbTeams = (teamsRes.data ?? []) as DbTeamRow[];
+  const dbPlayers = (playersRes.data ?? []) as DbPlayerRow[];
+  const dbThemes = (themesRes.data ?? []) as DbThemeRow[];
+  const dbTrainings = (trainingsRes.data ?? []) as DbTrainingRow[];
+  const dbAttendance = (attendanceRes.data ?? []) as DbAttendanceRow[];
+  const dbMatches = (matchesRes.data ?? []) as DbMatchRow[];
+  const dbMatchStats = (matchStatsRes.data ?? []) as DbMatchStatRow[];
+  const dbEvals = (evalsRes.data ?? []) as DbEvaluationRow[];
+
+  // Optionele coaching-aanwijzing uit medical_cases (nooit diagnosis_private ophalen in trainer-UI)
+  const coachGuidanceByPlayer = new Map<string, string>();
+  const medicalRes = await supabase
+    .from("medical_cases")
+    .select("player_id, phase, coach_guidance")
+    .eq("club_id", clubId);
+  if (!medicalRes.error && medicalRes.data) {
+    for (const row of medicalRes.data as Array<{
+      player_id: string;
+      phase: string;
+      coach_guidance: string | null;
+    }>) {
+      const lowerPhase = row.phase.toLowerCase();
+      if (
+        row.coach_guidance &&
+        !lowerPhase.includes("cleared") &&
+        !lowerPhase.includes("fit") &&
+        !lowerPhase.includes("hersteld")
+      ) {
+        coachGuidanceByPlayer.set(row.player_id, row.coach_guidance);
+      }
+    }
+  }
+
+  const teamMapping: TeamMapping = {
+    uuidByAgeGroup: {},
+    ageGroupByUuid: {},
+  };
+
+  const teams: Team[] = [];
+  for (const row of dbTeams) {
+    const group = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
+    if (!group) continue;
+    teamMapping.uuidByAgeGroup[group] = row.id;
+    teamMapping.ageGroupByUuid[row.id] = group;
+    teams.push({
+      id: group,
+      name: row.name,
+      coachName: row.coach_name || "Hoofdtrainer",
+      seasonMatchesPlayed: Number(row.season_matches_played ?? 0),
+      seasonMinutesPerMatch: Number(row.match_duration_minutes ?? 80),
+      lastUpdatedIso: row.last_updated_at || new Date().toISOString(),
+    });
+  }
+
+  const ageOrder: Record<AgeGroup, number> = { U13: 1, U15: 2, U17: 3 };
+  teams.sort((a, b) => ageOrder[a.id] - ageOrder[b.id]);
+
+  const themeMapping = buildThemeMapping(dbThemes);
+
+  const evalsByPlayer = new Map<string, PlayerEvaluation[]>();
+  for (const row of dbEvals) {
+    const list = evalsByPlayer.get(row.player_id) ?? [];
+    list.push({
+      id: row.id,
+      date: row.eval_date,
+      technical: Number(row.technical),
+      tactical: Number(row.tactical),
+      physical: Number(row.physical),
+      mental: Number(row.mental),
+      focusPoint: row.focus_point,
+      notes: row.notes ?? undefined,
+    });
+    evalsByPlayer.set(row.player_id, list);
+  }
+
+  const goalsByPlayer = new Map<string, number>();
+  const assistsByPlayer = new Map<string, number>();
+  const statsByMatch = new Map<string, MatchStatView[]>();
+
+  for (const row of dbMatchStats) {
+    const goals = Number(row.goals ?? 0);
+    const assists = Number(row.assists ?? 0);
+    goalsByPlayer.set(row.player_id, (goalsByPlayer.get(row.player_id) ?? 0) + goals);
+    assistsByPlayer.set(row.player_id, (assistsByPlayer.get(row.player_id) ?? 0) + assists);
+
+    const list = statsByMatch.get(row.match_id) ?? [];
+    list.push({
+      playerId: row.player_id,
+      starter: Boolean(row.starter),
+      minutes: Number(row.minutes ?? 0),
+      goals,
+      assists,
+    });
+    statsByMatch.set(row.match_id, list);
+  }
+
+  const players: Player[] = [];
+  for (const row of dbPlayers) {
+    const group = teamMapping.ageGroupByUuid[row.team_id];
+    if (!group) continue;
+
+    const note =
+      row.availability_note?.trim() ||
+      (isInjuredStatus(row.availability_status)
+        ? coachGuidanceByPlayer.get(row.id) || "Blessure / RTP-opvolging"
+        : undefined);
+
+    players.push({
+      id: row.id,
+      teamId: group,
+      name: row.full_name,
+      jerseyNumber: Number(row.jersey_number ?? 0),
+      position: normalizePosition(row.position),
+      minutesPlayedSeason: Number(row.minutes_played_season ?? 0),
+      goals: goalsByPlayer.get(row.id) ?? 0,
+      assists: assistsByPlayer.get(row.id) ?? 0,
+      injuryNote: note || undefined,
+      promotionReady: Boolean(row.promotion_ready),
+      evaluations: evalsByPlayer.get(row.id) ?? [],
+    });
+  }
+
+  const trainingIds = dbTrainings.map((t) => t.id);
+  const themeIdsByTraining = new Map<string, string[]>();
+  if (trainingIds.length > 0) {
+    const ttRes = await supabase
+      .from("training_themes")
+      .select("training_id, theme_id")
+      .in("training_id", trainingIds);
+    if (ttRes.error) {
+      throw new Error(`Trainingsthema's laden mislukt: ${ttRes.error.message}`);
+    }
+    for (const row of (ttRes.data ?? []) as DbTrainingThemeRow[]) {
+      const mapped = themeMapping.frontendIdByUuid[row.theme_id] ?? row.theme_id;
+      const list = themeIdsByTraining.get(row.training_id) ?? [];
+      list.push(mapped);
+      themeIdsByTraining.set(row.training_id, list);
+    }
+  }
+
+  const attendanceByTraining = new Map<string, AttendanceRecord[]>();
+  for (const row of dbAttendance) {
+    const list = attendanceByTraining.get(row.training_id) ?? [];
+    list.push({
+      playerId: row.player_id,
+      status: normalizeAttendanceStatus(row.status),
+      rpe: Number(row.rpe ?? 6),
+    });
+    attendanceByTraining.set(row.training_id, list);
+  }
+
+  const trainings: TrainingSession[] = [];
+  for (const row of dbTrainings) {
+    const group = teamMapping.ageGroupByUuid[row.team_id];
+    if (!group) continue;
+
+    const blocks = Array.isArray(row.blocks) ? (row.blocks as TrainingBlock[]) : [];
+    const attachment: TrainingAttachment | undefined = row.attachment_name
+      ? {
+          name: row.attachment_name,
+          dataUrl: row.attachment_path || "",
+        }
+      : undefined;
+
+    trainings.push({
+      id: row.id,
+      teamId: group,
+      title: row.title,
+      date: row.training_date,
+      durationMin: Number(row.duration_min ?? 75),
+      themeIds: themeIdsByTraining.get(row.id) ?? [],
+      blocks,
+      records: attendanceByTraining.get(row.id) ?? [],
+      attachment,
+    });
+  }
+
+  const matches: HydratedMatchRecord[] = [];
+  for (const row of dbMatches) {
+    const group = teamMapping.ageGroupByUuid[row.team_id];
+    if (!group) continue;
+
+    const matchStats = statsByMatch.get(row.id) ?? [];
+    const minutesByPlayer: Record<string, number> = {};
+    const starterIds: string[] = [];
+    const goalScorerIds: string[] = [];
+    const assistProviderIds: string[] = [];
+
+    for (const s of matchStats) {
+      minutesByPlayer[s.playerId] = s.minutes;
+      if (s.starter) starterIds.push(s.playerId);
+      if (s.goals > 0) goalScorerIds.push(s.playerId);
+      if (s.assists > 0) assistProviderIds.push(s.playerId);
+    }
+
+    matches.push({
+      id: row.id,
+      teamId: group,
+      date: row.match_date,
+      opponent: row.opponent,
+      isHome: Boolean(row.is_home),
+      scoreFor: Number(row.score_for ?? 0),
+      scoreAgainst: Number(row.score_against ?? 0),
+      durationMinutes: Number(row.duration_minutes ?? 80),
+      durationMin: Number(row.duration_minutes ?? 80),
+      starterIds,
+      goalScorerIds,
+      assistProviderIds,
+      goalScorerId: goalScorerIds[0],
+      assistProviderId: assistProviderIds[0],
+      minutesByPlayer,
+      stats: matchStats,
+    });
+  }
+
+  return {
+    state: { teams, players, trainings, matches },
+    teamMapping,
+    themeMapping,
+  };
+}
+
+export async function savePlayerInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  teamMapping: TeamMapping,
+  input: SavePlayerInput
+): Promise<void> {
+  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  if (!teamUuid) {
+    throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
+  }
+
+  const cleanNote = input.injuryNote?.trim() || null;
+  const payload = {
+    team_id: teamUuid,
+    full_name: input.name.trim(),
+    jersey_number: Math.max(1, Math.min(99, Math.round(input.jerseyNumber))),
+    position: input.position,
+    minutes_played_season: Math.max(0, Math.round(input.minutesPlayedSeason)),
+    availability_status: cleanNote ? AVAILABILITY_INJURED : AVAILABILITY_FIT,
+    availability_note: cleanNote,
+    promotion_ready: Boolean(input.promotionReady),
+  };
+
+  if (input.id) {
+    const { error } = await supabase
+      .from("players")
+      .update(payload)
+      .eq("id", input.id)
+      .eq("club_id", clubId);
+    if (error) throw new Error(`Speler opslaan mislukt: ${error.message}`);
+  } else {
+    const { error } = await supabase
+      .from("players")
+      .insert({ ...payload, club_id: clubId });
+    if (error) throw new Error(`Speler toevoegen mislukt: ${error.message}`);
+  }
+
+  await touchTeamTimestamp(supabase, teamUuid);
+}
+
+export async function deletePlayerInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  playerId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("players")
+    .delete()
+    .eq("id", playerId)
+    .eq("club_id", clubId);
+  if (error) throw new Error(`Speler verwijderen mislukt: ${error.message}`);
+}
+
+export async function updateAttendanceInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  trainingId: string,
+  playerId: string,
+  status: AttendanceStatus,
+  rpe: number,
+  teamUuid?: string
+): Promise<void> {
+  const safeRpe = Math.max(1, Math.min(10, Math.round(rpe)));
+  const nowIso = new Date().toISOString();
+
+  const { data: existing, error: findErr } = await supabase
+    .from("attendance_records")
+    .select("id")
+    .eq("training_id", trainingId)
+    .eq("player_id", playerId)
+    .maybeSingle();
+
+  if (findErr) throw new Error(`Aanwezigheid opzoeken mislukt: ${findErr.message}`);
+
+  if (existing?.id) {
+    const { error: updErr } = await supabase
+      .from("attendance_records")
+      .update({ status, rpe: safeRpe, updated_at: nowIso })
+      .eq("id", existing.id)
+      .eq("club_id", clubId);
+    if (updErr) throw new Error(`Aanwezigheid bijwerken mislukt: ${updErr.message}`);
+  } else {
+    const { error: insErr } = await supabase.from("attendance_records").insert({
+      club_id: clubId,
+      training_id: trainingId,
+      player_id: playerId,
+      status,
+      rpe: safeRpe,
+      updated_at: nowIso,
+    });
+    if (insErr) throw new Error(`Aanwezigheid opslaan mislukt: ${insErr.message}`);
+  }
+
+  // Status van de speler netjes mee synchroniseren (blessure ↔ fit)
+  if (status === "injury") {
+    const { data: playerRow } = await supabase
+      .from("players")
+      .select("availability_note")
+      .eq("id", playerId)
+      .maybeSingle();
+
+    await supabase
+      .from("players")
+      .update({
+        availability_status: AVAILABILITY_INJURED,
+        availability_note: playerRow?.availability_note || "Blessure gemeld op training",
+      })
+      .eq("id", playerId)
+      .eq("club_id", clubId);
+  } else if (status === "present") {
+    const { data: playerRow } = await supabase
+      .from("players")
+      .select("availability_status, availability_note")
+      .eq("id", playerId)
+      .maybeSingle();
+
+    if (
+      playerRow &&
+      (isInjuredStatus(playerRow.availability_status) || Boolean(playerRow.availability_note))
+    ) {
+      await supabase
+        .from("players")
+        .update({
+          availability_status: AVAILABILITY_FIT,
+          availability_note: null,
+        })
+        .eq("id", playerId)
+        .eq("club_id", clubId);
+    }
+  }
+
+  if (teamUuid) {
+    await touchTeamTimestamp(supabase, teamUuid);
+  }
+}
+
+export async function createTrainingInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  userId: string,
+  teamMapping: TeamMapping,
+  themeMapping: ThemeMapping,
+  currentPlayers: Player[],
+  input: CreateTrainingInput
+): Promise<void> {
+  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  if (!teamUuid) {
+    throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
+  }
+
+  const { data: inserted, error: trErr } = await supabase
+    .from("trainings")
+    .insert({
+      club_id: clubId,
+      team_id: teamUuid,
+      training_date: input.date,
+      title: input.title.trim() || "Trainingssessie",
+      duration_min: Math.max(15, Math.round(input.durationMin)),
+      blocks: input.blocks,
+      attachment_name: input.attachment?.name ?? null,
+      attachment_path: null, // Bestandsuploads naar Supabase Storage komen in Stap 5
+      created_by: userId,
+    })
+    .select("id")
+    .single();
+
+  if (trErr || !inserted) {
+    throw new Error(`Training opslaan mislukt: ${trErr?.message ?? "onbekende fout"}`);
+  }
+
+  const themeUuids = resolveThemeUuids(input.themeIds, themeMapping);
+  if (themeUuids.length > 0) {
+    const { error: ttErr } = await supabase.from("training_themes").insert(
+      themeUuids.map((themeId) => ({
+        training_id: inserted.id,
+        theme_id: themeId,
+      }))
+    );
+    if (ttErr) {
+      throw new Error(`Thema's koppelen mislukt: ${ttErr.message}`);
+    }
+  }
+
+  const teamPlayers = currentPlayers.filter((p) => p.teamId === input.teamId);
+  if (teamPlayers.length > 0) {
+    const nowIso = new Date().toISOString();
+    const { error: attErr } = await supabase.from("attendance_records").insert(
+      teamPlayers.map((p) => ({
+        club_id: clubId,
+        training_id: inserted.id,
+        player_id: p.id,
+        status: p.injuryNote ? "injury" : "present",
+        rpe: p.injuryNote ? 2 : 6,
+        updated_at: nowIso,
+      }))
+    );
+    if (attErr) {
+      throw new Error(`Aanwezigheidslijst aanmaken mislukt: ${attErr.message}`);
+    }
+  }
+
+  await touchTeamTimestamp(supabase, teamUuid);
+}
+
+export async function updateTrainingInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  teamMapping: TeamMapping,
+  themeMapping: ThemeMapping,
+  input: UpdateTrainingInput
+): Promise<void> {
+  const { error: updErr } = await supabase
+    .from("trainings")
+    .update({
+      title: input.title.trim() || "Trainingssessie",
+      training_date: input.date,
+      duration_min: Math.max(15, Math.round(input.durationMin)),
+      blocks: input.blocks,
+    })
+    .eq("id", input.id)
+    .eq("club_id", clubId);
+
+  if (updErr) throw new Error(`Training bijwerken mislukt: ${updErr.message}`);
+
+  const { error: delThemesErr } = await supabase
+    .from("training_themes")
+    .delete()
+    .eq("training_id", input.id);
+  if (delThemesErr) {
+    throw new Error(`Oude thema's bijwerken mislukt: ${delThemesErr.message}`);
+  }
+
+  const themeUuids = resolveThemeUuids(input.themeIds, themeMapping);
+  if (themeUuids.length > 0) {
+    const { error: insThemesErr } = await supabase.from("training_themes").insert(
+      themeUuids.map((themeId) => ({
+        training_id: input.id,
+        theme_id: themeId,
+      }))
+    );
+    if (insThemesErr) {
+      throw new Error(`Nieuwe thema's koppelen mislukt: ${insThemesErr.message}`);
+    }
+  }
+
+  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  if (teamUuid) {
+    await touchTeamTimestamp(supabase, teamUuid);
+  }
+}
+
+export async function deleteTrainingInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  trainingId: string
+): Promise<void> {
+  await supabase.from("training_themes").delete().eq("training_id", trainingId);
+  await supabase
+    .from("attendance_records")
+    .delete()
+    .eq("training_id", trainingId)
+    .eq("club_id", clubId);
+
+  const { error } = await supabase
+    .from("trainings")
+    .delete()
+    .eq("id", trainingId)
+    .eq("club_id", clubId);
+  if (error) throw new Error(`Training verwijderen mislukt: ${error.message}`);
+}
+
+export async function logMatchInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  userId: string,
+  teamMapping: TeamMapping,
+  currentState: AcademyState,
+  input: {
+    teamId: AgeGroup;
+    opponent: string;
+    scoreFor: number;
+    scoreAgainst: number;
+    durationMinutes: number;
+    starterIds: string[];
+    goalScorerId?: string;
+    assistProviderId?: string;
+  }
+): Promise<void> {
+  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  if (!teamUuid) {
+    throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const { data: matchRow, error: matchErr } = await supabase
+    .from("matches")
+    .insert({
+      club_id: clubId,
+      team_id: teamUuid,
+      match_date: today,
+      opponent: input.opponent.trim() || "Tegenstander",
+      is_home: true,
+      score_for: Math.max(0, Math.round(input.scoreFor)),
+      score_against: Math.max(0, Math.round(input.scoreAgainst)),
+      duration_minutes: Math.max(10, Math.round(input.durationMinutes)),
+      created_by: userId,
+    })
+    .select("id")
+    .single();
+
+  if (matchErr || !matchRow) {
+    throw new Error(`Wedstrijd opslaan mislukt: ${matchErr?.message ?? "onbekende fout"}`);
+  }
+
+  const teamPlayers = currentState.players.filter((p) => p.teamId === input.teamId);
+  if (teamPlayers.length > 0) {
+    const statRows = teamPlayers.map((p) => {
+      const isStarter = input.starterIds.includes(p.id);
+      const minutes = isStarter
+        ? Math.round(input.durationMinutes * 0.8)
+        : Math.round(input.durationMinutes * 0.25);
+      return {
+        club_id: clubId,
+        match_id: matchRow.id,
+        player_id: p.id,
+        starter: isStarter,
+        minutes,
+        goals: p.id === input.goalScorerId ? 1 : 0,
+        assists: p.id === input.assistProviderId ? 1 : 0,
+      };
+    });
+
+    const { error: statsErr } = await supabase.from("match_stats").insert(statRows);
+    if (statsErr) {
+      throw new Error(`Speelminuten opslaan mislukt: ${statsErr.message}`);
+    }
+
+    await Promise.all(
+      teamPlayers.map((p, idx) =>
+        supabase
+          .from("players")
+          .update({
+            minutes_played_season: p.minutesPlayedSeason + statRows[idx].minutes,
+          })
+          .eq("id", p.id)
+          .eq("club_id", clubId)
+      )
+    );
+  }
+
+  const team = currentState.teams.find((t) => t.id === input.teamId);
+  await supabase
+    .from("teams")
+    .update({
+      season_matches_played: (team?.seasonMatchesPlayed ?? 0) + 1,
+      last_updated_at: new Date().toISOString(),
+    })
+    .eq("id", teamUuid)
+    .eq("club_id", clubId);
+}
+
+export async function updateMatchInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  input: UpdateMatchInput
+): Promise<void> {
+  const { error } = await supabase
+    .from("matches")
+    .update({
+      match_date: input.date,
+      opponent: input.opponent.trim() || "Tegenstander",
+      is_home: input.isHome,
+      score_for: Math.max(0, Math.round(input.scoreFor)),
+      score_against: Math.max(0, Math.round(input.scoreAgainst)),
+    })
+    .eq("id", input.id)
+    .eq("club_id", clubId);
+  if (error) throw new Error(`Wedstrijd bijwerken mislukt: ${error.message}`);
+}
+
+export async function deleteMatchInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  currentState: AcademyState,
+  teamMapping: TeamMapping,
+  matchId: string
+): Promise<void> {
+  const targetMatch = currentState.matches.find((m) => m.id === matchId);
+
+  const { data: statRows } = await supabase
+    .from("match_stats")
+    .select("player_id, minutes")
+    .eq("match_id", matchId)
+    .eq("club_id", clubId);
+
+  if (statRows && statRows.length > 0) {
+    await Promise.all(
+      (statRows as Array<{ player_id: string; minutes: number }>).map(async (s) => {
+        const player = currentState.players.find((p) => p.id === s.player_id);
+        if (!player) return;
+        const nextMinutes = Math.max(0, player.minutesPlayedSeason - Number(s.minutes ?? 0));
+        await supabase
+          .from("players")
+          .update({ minutes_played_season: nextMinutes })
+          .eq("id", s.player_id)
+          .eq("club_id", clubId);
+      })
+    );
+  }
+
+  await supabase.from("match_stats").delete().eq("match_id", matchId).eq("club_id", clubId);
+
+  const { error: delErr } = await supabase
+    .from("matches")
+    .delete()
+    .eq("id", matchId)
+    .eq("club_id", clubId);
+  if (delErr) throw new Error(`Wedstrijd verwijderen mislukt: ${delErr.message}`);
+
+  if (targetMatch) {
+    const teamUuid = teamMapping.uuidByAgeGroup[targetMatch.teamId];
+    const team = currentState.teams.find((t) => t.id === targetMatch.teamId);
+    if (teamUuid && team) {
+      await supabase
+        .from("teams")
+        .update({
+          season_matches_played: Math.max(0, team.seasonMatchesPlayed - 1),
+          last_updated_at: new Date().toISOString(),
+        })
+        .eq("id", teamUuid)
+        .eq("club_id", clubId);
+    }
+  }
+}
+
+export async function addEvaluationInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  userId: string,
+  teamMapping: TeamMapping,
+  currentState: AcademyState,
+  playerId: string,
+  evalInput: Omit<PlayerEvaluation, "id" | "date">
+): Promise<void> {
+  const player = currentState.players.find((p) => p.id === playerId);
+  const teamUuid = player ? teamMapping.uuidByAgeGroup[player.teamId] ?? null : null;
+  const evalDate = new Date().toISOString().slice(0, 10);
+
+  const { error } = await supabase.from("player_evaluations").insert({
+    club_id: clubId,
+    player_id: playerId,
+    team_id: teamUuid,
+    eval_date: evalDate,
+    period_label: getCurrentPeriodLabel(evalDate),
+    technical: Math.max(1, Math.min(5, Math.round(evalInput.technical))),
+    tactical: Math.max(1, Math.min(5, Math.round(evalInput.tactical))),
+    physical: Math.max(1, Math.min(5, Math.round(evalInput.physical))),
+    mental: Math.max(1, Math.min(5, Math.round(evalInput.mental))),
+    focus_point: evalInput.focusPoint?.trim() || "Algemene ontwikkeling",
+    notes: evalInput.notes?.trim() || null,
+    created_by: userId,
+  });
+
+  if (error) throw new Error(`Evaluatie opslaan mislukt: ${error.message}`);
+
+  if (teamUuid) {
+    await touchTeamTimestamp(supabase, teamUuid);
+  }
+}
