@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
   BookOpen,
   Calendar,
@@ -11,7 +12,7 @@ import {
   Loader2,
   LogOut,
   Menu,
-  RotateCcw,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Trophy,
@@ -20,19 +21,31 @@ import {
 } from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { TrainerView } from "@/components/TrainerView";
+import {
+  MatchUpdatePayload,
+  PlayerSavePayload,
+  TrainerView,
+} from "@/components/TrainerView";
 import { TrainingUpdatePayload } from "@/components/TrainingBuilder";
 import { TvjoView } from "@/components/TvjoView";
 import { getSupabaseBrowserClient } from "@/lib/supabaseClient";
 import {
-  addEvaluation,
-  addTrainingSession,
-  loadLocalState,
-  logMatchResult,
-  resetDemoState,
-  saveLocalState,
-  updateAttendanceRecord,
-} from "@/lib/store";
+  addEvaluationInDb,
+  createTrainingInDb,
+  deleteMatchInDb,
+  deletePlayerInDb,
+  deleteTrainingInDb,
+  loadAcademyData,
+  logMatchInDb,
+  parseAgeGroup,
+  savePlayerInDb,
+  TeamMapping,
+  ThemeMapping,
+  updateAttendanceInDb,
+  updateMatchInDb,
+  updateTrainingInDb,
+} from "@/lib/supabaseData";
+import { updateAttendanceRecord } from "@/lib/store";
 import {
   AcademyState,
   AgeGroup,
@@ -51,10 +64,12 @@ type AppSection =
   | "match"
   | "pop"
   | "medical";
+
 type DbRole = "club_admin" | "tvjo" | "trainer" | "medical";
 
 interface SessionContext {
   user: UserAccount;
+  clubId: string;
   clubName: string;
   dbRole: DbRole;
 }
@@ -66,15 +81,6 @@ function getInitials(name: string): string {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
-}
-
-function parseAgeGroup(value?: string | null): AgeGroup | undefined {
-  if (!value) return undefined;
-  const upper = value.trim().toUpperCase();
-  if (upper.includes("U13")) return "U13";
-  if (upper.includes("U15")) return "U15";
-  if (upper.includes("U17")) return "U17";
-  return undefined;
 }
 
 function defaultTitleForRole(role: DbRole): string {
@@ -92,8 +98,19 @@ function defaultTitleForRole(role: DbRole): string {
 
 export default function HomePage() {
   const [state, setState] = useState<AcademyState | null>(null);
+  const [teamMapping, setTeamMapping] = useState<TeamMapping>({
+    uuidByAgeGroup: {},
+    ageGroupByUuid: {},
+  });
+  const [themeMapping, setThemeMapping] = useState<ThemeMapping>({
+    uuidByFrontendId: {},
+    frontendIdByUuid: {},
+  });
   const [sessionCtx, setSessionCtx] = useState<SessionContext | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "error">("idle");
+  const [dbError, setDbError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   const [section, setSection] = useState<AppSection>("dashboard");
@@ -101,108 +118,90 @@ export default function HomePage() {
   const [dark, setDark] = useState(false);
   const loadedUserIdRef = useRef<string | null>(null);
 
-  const loadUserContext = useCallback(async (userId: string, fallbackEmail?: string | null) => {
+  const refreshClubData = useCallback(async (clubId: string) => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) {
-      setSessionCtx(null);
-      setAuthError("Supabase-configuratie ontbreekt.");
-      setAuthChecking(false);
-      return;
-    }
+    if (!supabase) return;
 
-    setAuthChecking(true);
-    setAuthError(null);
-    setBlockedMessage(null);
-
+    setDataLoading(true);
+    setDbError(null);
     try {
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("full_name, email")
-        .eq("id", userId)
-        .maybeSingle();
+      const loaded = await loadAcademyData(supabase, clubId);
+      setState(loaded.state);
+      setTeamMapping(loaded.teamMapping);
+      setThemeMapping(loaded.themeMapping);
+      setSyncStatus("idle");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Fout bij laden van clubdata.";
+      setDbError(msg);
+      setSyncStatus("error");
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
 
-      const { data: membership, error: memberError } = await supabase
-        .from("club_members")
-        .select("club_id, role, title, is_active")
-        .eq("user_id", userId)
-        .eq("is_active", true)
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .maybeSingle();
-
-      if (memberError) {
+  const loadUserContext = useCallback(
+    async (userId: string, fallbackEmail?: string | null) => {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) {
         setSessionCtx(null);
-        setAuthError(`Kon clublidmaatschap niet ophalen: ${memberError.message}`);
-        loadedUserIdRef.current = null;
+        setAuthError("Supabase-configuratie ontbreekt.");
+        setAuthChecking(false);
         return;
       }
 
-      if (!membership) {
-        await supabase.auth.signOut();
-        setSessionCtx(null);
-        setAuthError(
-          "Je account is geldig, maar nog niet gekoppeld aan een actieve club in CAP."
-        );
-        loadedUserIdRef.current = null;
-        return;
-      }
+      setAuthChecking(true);
+      setAuthError(null);
+      setBlockedMessage(null);
+      setDbError(null);
 
-      const dbRole = membership.role as DbRole;
+      try {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("full_name, email")
+          .eq("id", userId)
+          .maybeSingle();
 
-      const { data: clubRow } = await supabase
-        .from("clubs")
-        .select("name")
-        .eq("id", membership.club_id)
-        .maybeSingle();
+        const { data: membership, error: memberError } = await supabase
+          .from("club_members")
+          .select("club_id, role, title, is_active")
+          .eq("user_id", userId)
+          .eq("is_active", true)
+          .order("created_at", { ascending: true })
+          .limit(1)
+          .maybeSingle();
 
-      const clubName = clubRow?.name ?? "CAP Club";
-      const displayName =
-        profile?.full_name ||
-        (fallbackEmail ? fallbackEmail.split("@")[0] : "Gebruiker");
-
-      if (dbRole === "medical") {
-        loadedUserIdRef.current = userId;
-        setSessionCtx({
-          user: {
-            id: userId,
-            name: displayName,
-            email: profile?.email ?? fallbackEmail ?? undefined,
-            role: "trainer",
-            title: membership.title || defaultTitleForRole(dbRole),
-          },
-          clubName,
-          dbRole,
-        });
-        setBlockedMessage(
-          "Je bent aangemeld met een medisch account. Het afgeschermde kinescherm (medical_cases) wordt in Stap 4 aan deze interface gekoppeld."
-        );
-        return;
-      }
-
-      let assignedTeamId: AgeGroup | undefined;
-      if (dbRole === "trainer") {
-        const { data: staffRows } = await supabase
-          .from("team_staff")
-          .select("team_id")
-          .eq("user_id", userId);
-
-        const teamIds = (staffRows ?? []).map((row) => String(row.team_id));
-        if (teamIds.length > 0) {
-          const { data: teamRows } = await supabase
-            .from("teams")
-            .select("age_group, name")
-            .in("id", teamIds);
-
-          for (const row of teamRows ?? []) {
-            const parsed = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
-            if (parsed) {
-              assignedTeamId = parsed;
-              break;
-            }
-          }
+        if (memberError) {
+          setSessionCtx(null);
+          setAuthError(`Kon clublidmaatschap niet ophalen: ${memberError.message}`);
+          loadedUserIdRef.current = null;
+          return;
         }
 
-        if (!assignedTeamId) {
+        if (!membership) {
+          await supabase.auth.signOut();
+          setSessionCtx(null);
+          setAuthError(
+            "Je account is geldig, maar nog niet gekoppeld aan een actieve club in CAP."
+          );
+          loadedUserIdRef.current = null;
+          return;
+        }
+
+        const clubId = String(membership.club_id);
+        const dbRole = membership.role as DbRole;
+
+        const { data: clubRow } = await supabase
+          .from("clubs")
+          .select("name")
+          .eq("id", clubId)
+          .maybeSingle();
+
+        const clubName = clubRow?.name ?? "CAP Club";
+        const displayName =
+          profile?.full_name ||
+          (fallbackEmail ? fallbackEmail.split("@")[0] : "Gebruiker");
+
+        if (dbRole === "medical") {
           loadedUserIdRef.current = userId;
           setSessionCtx({
             user: {
@@ -212,41 +211,90 @@ export default function HomePage() {
               role: "trainer",
               title: membership.title || defaultTitleForRole(dbRole),
             },
+            clubId,
             clubName,
             dbRole,
           });
           setBlockedMessage(
-            "Je account is gekoppeld aan de club, maar nog niet aan een ploeg (U13 / U15 / U17) toegewezen. Vraag je clubbeheerder om je aan je ploeg te koppelen."
+            "Je bent aangemeld met een medisch account. Het aparte kinescherm (medical_cases) wordt in Stap 5 gekoppeld."
           );
           return;
         }
-      }
 
-      const appRole: UserAccount["role"] = dbRole === "trainer" ? "trainer" : "tvjo";
-      loadedUserIdRef.current = userId;
-      setSessionCtx({
-        user: {
-          id: userId,
-          name: displayName,
-          email: profile?.email ?? fallbackEmail ?? undefined,
-          role: appRole,
-          title: membership.title || defaultTitleForRole(dbRole),
-          teamId: assignedTeamId,
-        },
-        clubName,
-        dbRole,
-      });
-      setSection(appRole === "tvjo" ? "dashboard" : "attendance");
-    } finally {
-      setAuthChecking(false);
-    }
-  }, []);
+        let assignedTeamId: AgeGroup | undefined;
+        if (dbRole === "trainer") {
+          const { data: staffRows } = await supabase
+            .from("team_staff")
+            .select("team_id")
+            .eq("user_id", userId);
+
+          const teamIds = (staffRows ?? []).map((row) => String(row.team_id));
+          if (teamIds.length > 0) {
+            const { data: teamRows } = await supabase
+              .from("teams")
+              .select("age_group, name")
+              .in("id", teamIds);
+
+            for (const row of teamRows ?? []) {
+              const parsed = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
+              if (parsed) {
+                assignedTeamId = parsed;
+                break;
+              }
+            }
+          }
+
+          if (!assignedTeamId) {
+            loadedUserIdRef.current = userId;
+            setSessionCtx({
+              user: {
+                id: userId,
+                name: displayName,
+                email: profile?.email ?? fallbackEmail ?? undefined,
+                role: "trainer",
+                title: membership.title || defaultTitleForRole(dbRole),
+              },
+              clubId,
+              clubName,
+              dbRole,
+            });
+            setBlockedMessage(
+              "Je account is gekoppeld aan de club, maar nog niet aan een ploeg (U13 / U15 / U17) toegewezen. Vraag je clubbeheerder om je aan je ploeg te koppelen."
+            );
+            return;
+          }
+        }
+
+        const appRole: UserAccount["role"] = dbRole === "trainer" ? "trainer" : "tvjo";
+        loadedUserIdRef.current = userId;
+        setSessionCtx({
+          user: {
+            id: userId,
+            name: displayName,
+            email: profile?.email ?? fallbackEmail ?? undefined,
+            role: appRole,
+            title: membership.title || defaultTitleForRole(dbRole),
+            teamId: assignedTeamId,
+          },
+          clubId,
+          clubName,
+          dbRole,
+        });
+        setSection(appRole === "tvjo" ? "dashboard" : "attendance");
+
+        await refreshClubData(clubId);
+      } finally {
+        setAuthChecking(false);
+      }
+    },
+    [refreshClubData]
+  );
 
   useEffect(() => {
-    setState(loadLocalState());
     if (typeof window !== "undefined") {
-      // Verwijder eventueel oude demo-sessie uit localStorage
+      // Verwijder eventueel oude demo-resten uit localStorage
       window.localStorage.removeItem("cap_academy_user_v2");
+      window.localStorage.removeItem("cap_academy_state_v2");
     }
 
     const supabase = getSupabaseBrowserClient();
@@ -273,7 +321,9 @@ export default function HomePage() {
       if (event === "SIGNED_OUT" || !session?.user) {
         loadedUserIdRef.current = null;
         setSessionCtx(null);
+        setState(null);
         setBlockedMessage(null);
+        setDbError(null);
         setAuthChecking(false);
         return;
       }
@@ -315,41 +365,167 @@ export default function HomePage() {
     return scopedPlayers.filter((p) => Boolean(p.injuryNote)).length;
   }, [scopedPlayers]);
 
-  // In Stap 3C blijven demo-wijzigingen bewust lokaal tot Stap 4 de echte Postgres-tabellen koppelt.
-  const commit = (next: AcademyState) => {
-    setState(next);
-    saveLocalState(next);
+  const runDbMutation = useCallback(
+    async (action: () => Promise<void>) => {
+      if (!sessionCtx) return;
+      setSyncStatus("saving");
+      setDbError(null);
+      try {
+        await action();
+        await refreshClubData(sessionCtx.clubId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Opslaan in Supabase mislukt.";
+        setDbError(msg);
+        setSyncStatus("error");
+        await refreshClubData(sessionCtx.clubId);
+      }
+    },
+    [refreshClubData, sessionCtx]
+  );
+
+  const handleAttendanceChange = (
+    trainingId: string,
+    playerId: string,
+    status: AttendanceStatus,
+    rpe: number
+  ) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !state || !sessionCtx) return;
+
+    // Optimistisch bijwerken voor directe feedback langs het veld
+    const targetTraining = state.trainings.find((t) => t.id === trainingId);
+    const teamUuid = targetTraining ? teamMapping.uuidByAgeGroup[targetTraining.teamId] : undefined;
+    setState(updateAttendanceRecord(state, trainingId, playerId, status, rpe));
+    setSyncStatus("saving");
+    setDbError(null);
+
+    void updateAttendanceInDb(
+      supabase,
+      sessionCtx.clubId,
+      trainingId,
+      playerId,
+      status,
+      rpe,
+      teamUuid
+    )
+      .then(() => {
+        setSyncStatus("idle");
+      })
+      .catch(async (err: unknown) => {
+        const msg = err instanceof Error ? err.message : "Aanwezigheid opslaan mislukt.";
+        setDbError(msg);
+        setSyncStatus("error");
+        await refreshClubData(sessionCtx.clubId);
+      });
+  };
+
+  const handleSavePlayer = (input: PlayerSavePayload) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() => savePlayerInDb(supabase, sessionCtx.clubId, teamMapping, input));
+  };
+
+  const handleDeletePlayer = (playerId: string) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() => deletePlayerInDb(supabase, sessionCtx.clubId, playerId));
+  };
+
+  const handleCreateTraining = (input: {
+    teamId: AgeGroup;
+    title: string;
+    date: string;
+    durationMin: number;
+    themeIds: string[];
+    blocks: TrainingBlock[];
+    attachment?: TrainingAttachment;
+  }) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx || !state) return;
+    void runDbMutation(() =>
+      createTrainingInDb(
+        supabase,
+        sessionCtx.clubId,
+        sessionCtx.user.id,
+        teamMapping,
+        themeMapping,
+        state.players,
+        input
+      )
+    );
   };
 
   const handleUpdateTraining = (updated: TrainingUpdatePayload) => {
-    if (!state) return;
-    const next: AcademyState = {
-      ...state,
-      trainings: state.trainings.map((t) =>
-        t.id === updated.id
-          ? {
-              ...t,
-              title: updated.title,
-              date: updated.date,
-              durationMin: updated.durationMin,
-              themeIds: updated.themeIds,
-              blocks: updated.blocks,
-            }
-          : t
-      ),
-      teams: state.teams.map((tm) =>
-        tm.id === updated.teamId ? { ...tm, lastUpdatedIso: new Date().toISOString() } : tm
-      ),
-    };
-    commit(next);
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() =>
+      updateTrainingInDb(supabase, sessionCtx.clubId, teamMapping, themeMapping, updated)
+    );
   };
 
   const handleDeleteTraining = (trainingId: string) => {
-    if (!state) return;
-    commit({
-      ...state,
-      trainings: state.trainings.filter((t) => t.id !== trainingId),
-    });
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() => deleteTrainingInDb(supabase, sessionCtx.clubId, trainingId));
+  };
+
+  const handleLogMatch = (
+    teamId: AgeGroup,
+    opponent: string,
+    scoreFor: number,
+    scoreAgainst: number,
+    durationMinutes: number,
+    starterIds: string[],
+    goalScorerId?: string,
+    assistProviderId?: string
+  ) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx || !state) return;
+    void runDbMutation(() =>
+      logMatchInDb(supabase, sessionCtx.clubId, sessionCtx.user.id, teamMapping, state, {
+        teamId,
+        opponent,
+        scoreFor,
+        scoreAgainst,
+        durationMinutes,
+        starterIds,
+        goalScorerId,
+        assistProviderId,
+      })
+    );
+  };
+
+  const handleUpdateMatch = (input: MatchUpdatePayload) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() => updateMatchInDb(supabase, sessionCtx.clubId, input));
+  };
+
+  const handleDeleteMatch = (matchId: string) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx || !state) return;
+    void runDbMutation(() =>
+      deleteMatchInDb(supabase, sessionCtx.clubId, state, teamMapping, matchId)
+    );
+  };
+
+  const handleAddEvaluation = (
+    playerId: string,
+    evalInput: Omit<PlayerEvaluation, "id" | "date">
+  ) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx || !state) return;
+    void runDbMutation(() =>
+      addEvaluationInDb(
+        supabase,
+        sessionCtx.clubId,
+        sessionCtx.user.id,
+        teamMapping,
+        state,
+        playerId,
+        evalInput
+      )
+    );
   };
 
   const handleSelectSection = (nextSection: AppSection) => {
@@ -364,16 +540,18 @@ export default function HomePage() {
     }
     loadedUserIdRef.current = null;
     setSessionCtx(null);
+    setState(null);
     setBlockedMessage(null);
     setAuthError(null);
+    setDbError(null);
     setMobileMenuOpen(false);
   };
 
-  if (authChecking || !state) {
+  if (authChecking) {
     return (
       <div className="min-h-screen flex items-center justify-center gap-2 text-sm text-slate-500">
         <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
-        <span>Sessie controleren...</span>
+        <span>Sessie &amp; clubdata laden...</span>
       </div>
     );
   }
@@ -546,11 +724,33 @@ export default function HomePage() {
         </nav>
       </div>
 
-      {/* Status, profiel & uitloggen altijd zichtbaar onderaan */}
+      {/* Live status, profiel & uitloggen */}
       <div className="shrink-0 p-3.5 border-t border-slate-800/70 space-y-2.5 bg-[#070C18]">
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-400">
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Supabase Auth actief &middot; data lokaal (Stap 4)</span>
+        <div
+          className={`flex items-center gap-1.5 text-[10px] font-semibold ${
+            syncStatus === "error"
+              ? "text-rose-400"
+              : syncStatus === "saving" || dataLoading
+              ? "text-amber-300"
+              : "text-emerald-400"
+          }`}
+        >
+          {syncStatus === "saving" || dataLoading ? (
+            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+          ) : syncStatus === "error" ? (
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="truncate">
+            {syncStatus === "saving"
+              ? "Opslaan in Supabase..."
+              : dataLoading
+              ? "Data vernieuwen..."
+              : syncStatus === "error"
+              ? "Sync-melding (zie bovenaan)"
+              : "Supabase live · Postgres + RLS"}
+          </span>
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -567,11 +767,11 @@ export default function HomePage() {
           <ThemeToggle dark={dark} onToggle={() => setDark((d) => !d)} />
           <button
             type="button"
-            onClick={() => setState(resetDemoState())}
-            title="Reset lokale demo-data"
+            onClick={() => void refreshClubData(sessionCtx.clubId)}
+            title="Herlaad clubdata uit Supabase"
             className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${dataLoading ? "animate-spin" : ""}`} />
           </button>
           <button
             type="button"
@@ -585,9 +785,6 @@ export default function HomePage() {
       </div>
     </>
   );
-
-  const showTvjoView =
-    user.role === "tvjo" && (section === "dashboard" || section === "pop" || section === "medical");
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-tactical-blueprint text-[#090E1C] dark:text-slate-100">
@@ -628,8 +825,52 @@ export default function HomePage() {
       </aside>
 
       {/* Hoofdwerkruimte */}
-      <main className="flex-1 min-w-0 p-4 lg:p-6">
-        {showTvjoView ? (
+      <main className="flex-1 min-w-0 p-4 lg:p-6 space-y-4">
+        {dbError && (
+          <div className="flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-800 dark:text-rose-200">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold">Supabase-melding:</strong> {dbError}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDbError(null)}
+              className="text-rose-500 hover:text-rose-700"
+              aria-label="Sluit melding"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {!state ? (
+          <div className="glass-card p-10 flex items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
+            <span>Clubdata ophalen uit Supabase...</span>
+          </div>
+        ) : state.teams.length === 0 ? (
+          <div className="glass-card p-8 max-w-xl mx-auto text-center space-y-3">
+            <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Nog geen ploegen in {sessionCtx.clubName}
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Draai eerst het SQL-script van Stap 4A in Supabase → SQL Editor om de
+              testploegen (U13, U15, U17) en fictieve spelers aan te maken, en klik daarna
+              op vernieuwen.
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshClubData(sessionCtx.clubId)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Opnieuw laden
+            </button>
+          </div>
+        ) : user.role === "tvjo" &&
+          (section === "dashboard" || section === "pop" || section === "medical") ? (
           <TvjoView state={state} section={section} onNavigate={handleSelectSection} />
         ) : (
           <TrainerView
@@ -637,51 +878,16 @@ export default function HomePage() {
             lockedTeamId={user.role === "trainer" ? user.teamId : undefined}
             activeTab={section}
             onTabChange={handleSelectSection}
-            onAttendanceChange={(
-              trainingId: string,
-              playerId: string,
-              status: AttendanceStatus,
-              rpe: number
-            ) => commit(updateAttendanceRecord(state, trainingId, playerId, status, rpe))}
-            onCreateTraining={(input: {
-              teamId: AgeGroup;
-              title: string;
-              date: string;
-              durationMin: number;
-              themeIds: string[];
-              blocks: TrainingBlock[];
-              attachment?: TrainingAttachment;
-            }) => commit(addTrainingSession(state, input))}
+            onAttendanceChange={handleAttendanceChange}
+            onCreateTraining={handleCreateTraining}
             onUpdateTraining={handleUpdateTraining}
             onDeleteTraining={handleDeleteTraining}
-            onLogMatch={(
-              teamId: AgeGroup,
-              opponent: string,
-              scoreFor: number,
-              scoreAgainst: number,
-              durationMinutes: number,
-              starterIds: string[],
-              goalScorerId?: string,
-              assistProviderId?: string
-            ) =>
-              commit(
-                logMatchResult(
-                  state,
-                  teamId,
-                  opponent,
-                  scoreFor,
-                  scoreAgainst,
-                  durationMinutes,
-                  starterIds,
-                  goalScorerId,
-                  assistProviderId
-                )
-              )
-            }
-            onAddEvaluation={(
-              playerId: string,
-              evalInput: Omit<PlayerEvaluation, "id" | "date">
-            ) => commit(addEvaluation(state, playerId, evalInput))}
+            onSavePlayer={handleSavePlayer}
+            onDeletePlayer={handleDeletePlayer}
+            onLogMatch={handleLogMatch}
+            onUpdateMatch={handleUpdateMatch}
+            onDeleteMatch={handleDeleteMatch}
+            onAddEvaluation={handleAddEvaluation}
           />
         )}
       </main>
