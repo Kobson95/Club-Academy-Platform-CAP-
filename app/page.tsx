@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Shield,
   Trophy,
+  Users,
   X,
 } from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
@@ -45,7 +46,14 @@ import {
   UserAccount,
 } from "@/lib/types";
 
-type AppSection = "dashboard" | "attendance" | "trainings" | "match" | "pop" | "medical";
+type AppSection =
+  | "dashboard"
+  | "squad"
+  | "attendance"
+  | "trainings"
+  | "match"
+  | "pop"
+  | "medical";
 
 function getInitials(name: string): string {
   return name
@@ -154,19 +162,25 @@ export default function HomePage() {
         latestTeamTrainingId && hadInjury !== hasInjury
           ? state.trainings.map((t) => {
               if (t.id !== latestTeamTrainingId) return t;
-              const recExists = t.records.some((r) => r.playerId === payload.id);
+              const recExists = t.records.some(
+                (r) => r.playerId === payload.id
+              );
               const nextRecords = recExists
                 ? t.records.map((r) => {
                     if (r.playerId !== payload.id) return r;
-                    if (hasInjury) return { ...r, status: "injury" as AttendanceStatus };
-                    if (r.status === "injury") return { ...r, status: "present" as AttendanceStatus };
+                    if (hasInjury)
+                      return { ...r, status: "injury" as AttendanceStatus };
+                    if (r.status === "injury")
+                      return { ...r, status: "present" as AttendanceStatus };
                     return r;
                   })
                 : [
                     ...t.records,
                     {
                       playerId: payload.id!,
-                      status: (hasInjury ? "injury" : "present") as AttendanceStatus,
+                      status: (hasInjury
+                        ? "injury"
+                        : "present") as AttendanceStatus,
                       rpe: 6,
                     },
                   ];
@@ -221,7 +235,9 @@ export default function HomePage() {
                 ...t.records,
                 {
                   playerId: newId,
-                  status: (cleanNote ? "injury" : "present") as AttendanceStatus,
+                  status: (cleanNote
+                    ? "injury"
+                    : "present") as AttendanceStatus,
                   rpe: 6,
                 },
               ],
@@ -344,6 +360,13 @@ export default function HomePage() {
     badgeTone?: "neutral" | "danger";
   }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    {
+      id: "squad",
+      label: "Selectie & Spelers",
+      icon: Users,
+      badge: scopedPlayers.length,
+      badgeTone: "neutral",
+    },
     { id: "attendance", label: "Aanwezigheid & Belasting", icon: Calendar },
     {
       id: "trainings",
@@ -357,12 +380,10 @@ export default function HomePage() {
       id: "pop",
       label: user.role === "tvjo" ? "Talenten & Doorstroom" : "POP Evaluaties",
       icon: ClipboardCheck,
-      badge: scopedPlayers.length,
-      badgeTone: "neutral",
     },
     {
       id: "medical",
-      label: "Medisch & Kinesitherapie",
+      label: "Medisch & Kine",
       icon: HeartPulse,
       badge: scopedInjuryCount,
       badgeTone: scopedInjuryCount > 0 ? "danger" : "neutral",
@@ -397,18 +418,24 @@ export default function HomePage() {
           </button>
         </div>
 
-        {/* Team / Club context */}
-        <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800/70">
+        {/* Team / Club context (klikbaar naar Selectie) */}
+        <button
+          type="button"
+          onClick={() => handleSelectSection("squad")}
+          className="w-full text-left p-2.5 rounded-xl bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800/70 hover:border-emerald-500/40 transition"
+        >
           <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-wide">
             {user.role === "tvjo" ? "Overzicht" : "Huidig Team"}
           </div>
           <div className="text-xs font-bold text-white mt-0.5">
-            {user.role === "tvjo" ? "Clubbrede Opleiding" : `${user.teamId} · ${scopedPlayers.length} Spelers`}
+            {user.role === "tvjo"
+              ? `Clubbrede Opleiding · ${scopedPlayers.length} Spelers`
+              : `${user.teamId} · ${scopedPlayers.length} Spelers`}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5 truncate">
             {user.name} · {user.role === "tvjo" ? "TVJO" : "Trainer"}
           </div>
-        </div>
+        </button>
 
         {/* Navigatie */}
         <nav className="space-y-1">
@@ -430,7 +457,11 @@ export default function HomePage() {
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? "text-[#10B981]" : ""}`} />
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      active ? "text-[#10B981]" : ""
+                    }`}
+                  />
                   <span className="truncate">{item.label}</span>
                 </div>
                 {typeof item.badge === "number" ? (
@@ -459,8 +490,12 @@ export default function HomePage() {
             {getInitials(user.name)}
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-white truncate">{user.name}</div>
-            <div className="text-[10px] text-slate-400 truncate">{user.title}</div>
+            <div className="text-xs font-bold text-white truncate">
+              {user.name}
+            </div>
+            <div className="text-[10px] text-slate-400 truncate">
+              {user.title}
+            </div>
           </div>
         </div>
 
@@ -488,7 +523,8 @@ export default function HomePage() {
   );
 
   const showTvjoView =
-    user.role === "tvjo" && (section === "dashboard" || section === "pop" || section === "medical");
+    user.role === "tvjo" &&
+    (section === "dashboard" || section === "pop" || section === "medical");
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-tactical-blueprint text-[#090E1C] dark:text-slate-100">
@@ -531,7 +567,11 @@ export default function HomePage() {
       {/* Hoofdwerkruimte */}
       <main className="flex-1 min-w-0 p-4 lg:p-6">
         {showTvjoView ? (
-          <TvjoView state={state} section={section} onNavigate={handleSelectSection} />
+          <TvjoView
+            state={state}
+            section={section}
+            onNavigate={handleSelectSection}
+          />
         ) : (
           <TrainerView
             state={state}
@@ -543,7 +583,11 @@ export default function HomePage() {
               playerId: string,
               status: AttendanceStatus,
               rpe: number
-            ) => commit(updateAttendanceRecord(state, trainingId, playerId, status, rpe))}
+            ) =>
+              commit(
+                updateAttendanceRecord(state, trainingId, playerId, status, rpe)
+              )
+            }
             onCreateTraining={(input: {
               teamId: AgeGroup;
               title: string;
