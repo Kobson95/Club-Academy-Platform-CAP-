@@ -5,7 +5,46 @@ import {
   Player,
   Team,
   TrainingSession,
+  UserAccount,
 } from "./types";
+
+export const DEMO_ACCOUNTS: UserAccount[] = [
+  {
+    id: "usr-tvjo",
+    name: "Jan De Ridder",
+    email: "tvjo@clubcap.be",
+    password: "demo",
+    role: "tvjo",
+    title: "TVJO (Technisch Verantwoordelijke)",
+  },
+  {
+    id: "usr-u15",
+    name: "Kevin De Smet",
+    email: "u15@clubcap.be",
+    password: "demo",
+    role: "trainer",
+    teamId: "U15",
+    title: "Hoofdtrainer U15 IP",
+  },
+  {
+    id: "usr-u13",
+    name: "Bart Van den Broeck",
+    email: "u13@clubcap.be",
+    password: "demo",
+    role: "trainer",
+    teamId: "U13",
+    title: "Hoofdtrainer U13 Elite",
+  },
+  {
+    id: "usr-u17",
+    name: "Pieter Vermeulen",
+    email: "u17@clubcap.be",
+    password: "demo",
+    role: "trainer",
+    teamId: "U17",
+    title: "Hoofdtrainer U17 Gewestelijk",
+  },
+];
 
 const NAMES_U13 = [
   "Liam Peeters", "Noah Janssens", "Lucas Maes", "Arthur Jacobs", "Louis Willems",
@@ -128,11 +167,43 @@ export function createSeedState(): AcademyState {
 
   const trainings: TrainingSession[] = (["U13", "U15", "U17"] as AgeGroup[]).map((teamId) => {
     const teamPlayers = players.filter((p) => p.teamId === teamId);
+    const defaultThemes =
+      teamId === "U13"
+        ? ["u13-bplus-1", "u13-omin-1"]
+        : teamId === "U15"
+        ? ["u15-bplus-1", "u15-oplus-1"]
+        : ["u17-bmin-1", "u17-omin-1"];
+
     return {
       id: `tr-${teamId.toLowerCase()}-1`,
       teamId,
       date: "2026-12-18",
       title: "Opbouw & Omschakeling",
+      durationMin: 75,
+      themeIds: defaultThemes,
+      blocks: [
+        {
+          id: `blk-${teamId}-1`,
+          part: "Opwarming",
+          title: "Rondo 5v2 met omschakelprikkel",
+          durationMin: 15,
+          coachingPoints: "Open lichaamshouding, 1-2 raken, direct jagen bij balverlies.",
+        },
+        {
+          id: `blk-${teamId}-2`,
+          part: "Kern 1",
+          title: "Positiespel 6v6 + 2 neutrale spelers",
+          durationMin: 25,
+          coachingPoints: "Driehoeken vormen en tussen de linies aanspelen.",
+        },
+        {
+          id: `blk-${teamId}-3`,
+          part: "Wedstrijdvorm",
+          title: "8v8 op half veld met 5-seconden regel",
+          durationMin: 35,
+          coachingPoints: "Snel diep kijken na recuperatie, restverdediging bewaken.",
+        },
+      ],
       records: teamPlayers.map((p, i) => {
         const status: AttendanceStatus = p.injuryNote
           ? "injury"
