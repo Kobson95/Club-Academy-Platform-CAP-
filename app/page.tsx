@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Calendar,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   HeartPulse,
   LayoutDashboard,
   LogOut,
   Menu,
+  RefreshCw,
   RotateCcw,
   Shield,
   Trophy,
@@ -28,11 +31,13 @@ import {
   addEvaluation,
   addTrainingSession,
   loadLocalState,
+  loadRemoteState,
   loadStoredUser,
   logMatchResult,
   resetDemoState,
   saveStoredUser,
   syncStateToApi,
+  SyncStatus,
   updateAttendanceRecord,
 } from "@/lib/store";
 import {
@@ -71,6 +76,14 @@ export default function HomePage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [dark, setDark] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("local");
+
+  const syncStatusRef = useRef<SyncStatus>("local");
+  const saveCounterRef = useRef(0);
+
+  useEffect(() => {
+    syncStatusRef.current = syncStatus;
+  }, [syncStatus]);
 
   useEffect(() => {
     const loadedState = loadLocalState();
@@ -81,6 +94,35 @@ export default function HomePage() {
       setSection(loadedUser.role === "tvjo" ? "dashboard" : "attendance");
     }
     setReady(true);
+
+    const startSeq = saveCounterRef.current;
+    setSyncStatus("syncing");
+    void loadRemoteState().then((remote) => {
+      if (saveCounterRef.current !== startSeq) return;
+      if (remote.state) {
+        setState(remote.state);
+      }
+      setSyncStatus(remote.status);
+    });
+  }, []);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      if (syncStatusRef.current === "syncing") return;
+      const startSeq = saveCounterRef.current;
+      void loadRemoteState().then((remote) => {
+        if (saveCounterRef.current !== startSeq) return;
+        if (remote.state) {
+          setState(remote.state);
+        }
+        setSyncStatus(remote.status);
+      });
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
 
   useEffect(() => {
@@ -108,8 +150,37 @@ export default function HomePage() {
   }, [scopedPlayers]);
 
   const commit = (next: AcademyState) => {
+    saveCounterRef.current += 1;
+    const mySeq = saveCounterRef.current;
     setState(next);
-    void syncStateToApi(next);
+    setSyncStatus("syncing");
+    void syncStateToApi(next).then((status) => {
+      if (saveCounterRef.current === mySeq) {
+        setSyncStatus(status);
+      }
+    });
+  };
+
+  const handleManualRefresh = () => {
+    const startSeq = saveCounterRef.current;
+    setSyncStatus("syncing");
+    void loadRemoteState().then((remote) => {
+      if (saveCounterRef.current !== startSeq) return;
+      if (remote.state) {
+        setState(remote.state);
+      }
+      setSyncStatus(remote.status);
+    });
+  };
+
+  const handleResetDemo = () => {
+    if (syncStatus === "synced") {
+      const ok = window.confirm(
+        "Alle gedeelde clubdata in Supabase terugzetten naar de demo-inhoud?"
+      );
+      if (!ok) return;
+    }
+    commit(resetDemoState());
   };
 
   const handleUpdateTraining = (updated: TrainingUpdatePayload) => {
@@ -483,8 +554,44 @@ export default function HomePage() {
         </nav>
       </div>
 
-      {/* Profiel & Uitloggen altijd zichtbaar onderaan */}
+      {/* Sync-status, Profiel & Uitloggen altijd zichtbaar onderaan */}
       <div className="shrink-0 p-4 border-t border-slate-800/70 space-y-3 bg-[#070C18]">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800/70">
+          <div className="flex items-center gap-1.5 min-w-0 text-[10px] font-semibold">
+            {syncStatus === "synced" ? (
+              <>
+                <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="text-emerald-300 truncate">Supabase live</span>
+              </>
+            ) : syncStatus === "syncing" ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                <span className="text-sky-300 truncate">Synchroniseren...</span>
+              </>
+            ) : syncStatus === "error" ? (
+              <>
+                <CloudOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span className="text-rose-300 truncate">Sync fout (lokaal)</span>
+              </>
+            ) : (
+              <>
+                <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="text-slate-400 truncate">Lokaal opgeslagen</span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            title="Ophalen uit Supabase"
+            className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${syncStatus === "syncing" ? "animate-spin" : ""}`}
+            />
+          </button>
+        </div>
+
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-full bg-[#10B981] text-[#070C18] flex items-center justify-center text-xs font-bold shrink-0">
             {getInitials(user.name)}
@@ -503,7 +610,7 @@ export default function HomePage() {
           <ThemeToggle dark={dark} onToggle={() => setDark((d) => !d)} />
           <button
             type="button"
-            onClick={() => setState(resetDemoState())}
+            onClick={handleResetDemo}
             title="Reset demo-data"
             className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
