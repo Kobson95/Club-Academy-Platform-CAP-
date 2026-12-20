@@ -3,12 +3,19 @@
 import { useMemo, useState } from "react";
 import {
   Activity,
+  Calendar,
+  CheckCircle2,
   ChevronRight,
   Download,
   HeartPulse,
+  Pencil,
   Plus,
   Search,
   Sparkles,
+  Trash2,
+  Trophy,
+  UserPlus,
+  X,
 } from "lucide-react";
 import {
   PolarAngleAxis,
@@ -29,7 +36,10 @@ import {
   AcademyState,
   AgeGroup,
   AttendanceStatus,
+  MatchRecord,
+  Player,
   PlayerEvaluation,
+  PlayerPosition,
   TrainingAttachment,
   TrainingBlock,
 } from "@/lib/types";
@@ -43,6 +53,26 @@ type TrainerSection =
   | "medical";
 
 type FilterStatus = "all" | "present" | "injury" | "school_sick";
+
+export interface PlayerSavePayload {
+  id?: string;
+  teamId: AgeGroup;
+  name: string;
+  jerseyNumber: number;
+  position: PlayerPosition;
+  minutesPlayedSeason: number;
+  injuryNote?: string;
+  promotionReady: boolean;
+}
+
+export interface MatchUpdatePayload {
+  id: string;
+  date: string;
+  opponent: string;
+  isHome: boolean;
+  scoreFor: number;
+  scoreAgainst: number;
+}
 
 interface Props {
   state: AcademyState;
@@ -66,6 +96,8 @@ interface Props {
   }) => void;
   onUpdateTraining?: (input: TrainingUpdatePayload) => void;
   onDeleteTraining?: (trainingId: string) => void;
+  onSavePlayer?: (input: PlayerSavePayload) => void;
+  onDeletePlayer?: (playerId: string) => void;
   onLogMatch: (
     teamId: AgeGroup,
     opponent: string,
@@ -76,6 +108,8 @@ interface Props {
     goalScorerId?: string,
     assistProviderId?: string
   ) => void;
+  onUpdateMatch?: (input: MatchUpdatePayload) => void;
+  onDeleteMatch?: (matchId: string) => void;
   onAddEvaluation: (
     playerId: string,
     evalInput: Omit<PlayerEvaluation, "id" | "date">
@@ -105,6 +139,13 @@ const SECTION_LABELS: Record<TrainerSection, string> = {
   medical: "Medisch & Kinesitherapie",
 };
 
+const POSITION_OPTIONS: Array<{ value: PlayerPosition; label: string }> = [
+  { value: "GK", label: "Doelman (GK)" },
+  { value: "DEF", label: "Verdediger (DEF)" },
+  { value: "MID", label: "Middenvelder (MID)" },
+  { value: "FWD", label: "Aanvaller (FWD)" },
+];
+
 export function TrainerView({
   state,
   lockedTeamId,
@@ -114,7 +155,11 @@ export function TrainerView({
   onCreateTraining,
   onUpdateTraining,
   onDeleteTraining,
+  onSavePlayer,
+  onDeletePlayer,
   onLogMatch,
+  onUpdateMatch,
+  onDeleteMatch,
   onAddEvaluation,
 }: Props) {
   const [teamId, setTeamId] = useState<AgeGroup>(lockedTeamId ?? "U15");
@@ -123,11 +168,17 @@ export function TrainerView({
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState<FilterStatus>("all");
   const [savedBanner, setSavedBanner] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const tab: TrainerSection = activeTab ?? localTab;
   const setTab = (next: TrainerSection) => {
     setLocalTab(next);
     onTabChange?.(next);
+  };
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3000);
   };
 
   const team = state.teams.find((t) => t.id === teamId) ?? state.teams[0];
@@ -138,6 +189,13 @@ export function TrainerView({
   const teamTrainings = useMemo(
     () => state.trainings.filter((t) => t.teamId === team.id),
     [state.trainings, team.id]
+  );
+  const teamMatches = useMemo(
+    () =>
+      state.matches
+        .filter((m) => m.teamId === team.id)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [state.matches, team.id]
   );
   const activeTraining = teamTrainings[0];
 
@@ -161,6 +219,11 @@ export function TrainerView({
       return Boolean(p.injuryNote) || rec?.status === "injury";
     });
   }, [players, activeTraining]);
+
+  const healthyPlayers = useMemo(
+    () => players.filter((p) => !injuredPlayers.some((inj) => inj.id === p.id)),
+    [players, injuredPlayers]
+  );
 
   const categoryThemes = useMemo(
     () => getThemesForCategory(team.id),
@@ -197,6 +260,111 @@ export function TrainerView({
     });
   }, [players, searchQuery, filterStatus, activeTraining]);
 
+  // Speler modal state
+  const [playerModalOpen, setPlayerModalOpen] = useState(false);
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
+  const [pName, setPName] = useState("");
+  const [pJersey, setPJersey] = useState(1);
+  const [pPosition, setPPosition] = useState<PlayerPosition>("MID");
+  const [pMinutes, setPMinutes] = useState(0);
+  const [pInjuryNote, setPInjuryNote] = useState("");
+  const [pPromotionReady, setPPromotionReady] = useState(false);
+  const [confirmDeletePlayer, setConfirmDeletePlayer] = useState(false);
+
+  const openCreatePlayerModal = () => {
+    const maxJersey = players.reduce(
+      (max, pl) => Math.max(max, pl.jerseyNumber),
+      0
+    );
+    setEditingPlayerId(null);
+    setPName("");
+    setPJersey(maxJersey + 1);
+    setPPosition("MID");
+    setPMinutes(0);
+    setPInjuryNote("");
+    setPPromotionReady(false);
+    setConfirmDeletePlayer(false);
+    setPlayerModalOpen(true);
+  };
+
+  const openEditPlayerModal = (player: Player) => {
+    setEditingPlayerId(player.id);
+    setPName(player.name);
+    setPJersey(player.jerseyNumber);
+    setPPosition(player.position);
+    setPMinutes(player.minutesPlayedSeason);
+    setPInjuryNote(player.injuryNote ?? "");
+    setPPromotionReady(player.promotionReady);
+    setConfirmDeletePlayer(false);
+    setPlayerModalOpen(true);
+  };
+
+  const handlePlayerFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSavePlayer || !pName.trim()) return;
+    onSavePlayer({
+      id: editingPlayerId ?? undefined,
+      teamId: team.id,
+      name: pName.trim(),
+      jerseyNumber: Math.max(1, Math.min(99, Number(pJersey) || 1)),
+      position: pPosition,
+      minutesPlayedSeason: Math.max(0, Number(pMinutes) || 0),
+      injuryNote: pInjuryNote.trim() || undefined,
+      promotionReady: pPromotionReady,
+    });
+    setPlayerModalOpen(false);
+    showToast(
+      editingPlayerId ? "Spelersgegevens bijgewerkt" : `${pName.trim()} toegevoegd aan ${team.id}`
+    );
+  };
+
+  const handleConfirmDeletePlayer = () => {
+    if (!editingPlayerId || !onDeletePlayer) return;
+    onDeletePlayer(editingPlayerId);
+    setPlayerModalOpen(false);
+    setConfirmDeletePlayer(false);
+    showToast("Speler verwijderd uit de kern");
+  };
+
+  // Snelle blessure-melding op tab Medisch
+  const [quickInjuryPlayerId, setQuickInjuryPlayerId] = useState("");
+  const [quickInjuryNote, setQuickInjuryNote] = useState("");
+
+  const handleQuickAddInjury = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSavePlayer || !quickInjuryPlayerId) return;
+    const found = players.find((p) => p.id === quickInjuryPlayerId);
+    if (!found) return;
+    onSavePlayer({
+      id: found.id,
+      teamId: found.teamId,
+      name: found.name,
+      jerseyNumber: found.jerseyNumber,
+      position: found.position,
+      minutesPlayedSeason: found.minutesPlayedSeason,
+      injuryNote: quickInjuryNote.trim() || "Lichte blessure (RTP-opvolging)",
+      promotionReady: found.promotionReady,
+    });
+    setQuickInjuryPlayerId("");
+    setQuickInjuryNote("");
+    showToast(`Blessure gemeld voor ${found.name}`);
+  };
+
+  const handleMarkRecovered = (player: Player) => {
+    if (!onSavePlayer) return;
+    onSavePlayer({
+      id: player.id,
+      teamId: player.teamId,
+      name: player.name,
+      jerseyNumber: player.jerseyNumber,
+      position: player.position,
+      minutesPlayedSeason: player.minutesPlayedSeason,
+      injuryNote: undefined,
+      promotionReady: player.promotionReady,
+    });
+    showToast(`${player.name} opnieuw fit gemeld`);
+  };
+
   // Match state
   const [opponent, setOpponent] = useState("");
   const [scoreFor, setScoreFor] = useState(2);
@@ -207,6 +375,48 @@ export function TrainerView({
   const [goalScorerId, setGoalScorerId] = useState("");
   const [assistProviderId, setAssistProviderId] = useState("");
   const [matchSavedMsg, setMatchSavedMsg] = useState(false);
+
+  // Match bewerken / verwijderen state
+  const [editingMatchId, setEditingMatchId] = useState<string | null>(null);
+  const [mDate, setMDate] = useState("");
+  const [mOpponent, setMOpponent] = useState("");
+  const [mIsHome, setMIsHome] = useState(true);
+  const [mScoreFor, setMScoreFor] = useState(0);
+  const [mScoreAgainst, setMScoreAgainst] = useState(0);
+  const [confirmDeleteMatchId, setConfirmDeleteMatchId] = useState<string | null>(null);
+
+  const openEditMatch = (match: MatchRecord) => {
+    setEditingMatchId(match.id);
+    setMDate(match.date);
+    setMOpponent(match.opponent);
+    setMIsHome(match.isHome);
+    setMScoreFor(match.scoreFor);
+    setMScoreAgainst(match.scoreAgainst);
+    setConfirmDeleteMatchId(null);
+  };
+
+  const handleSaveMatchEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMatchId || !onUpdateMatch || !mOpponent.trim()) return;
+    onUpdateMatch({
+      id: editingMatchId,
+      date: mDate,
+      opponent: mOpponent.trim(),
+      isHome: mIsHome,
+      scoreFor: Math.max(0, Number(mScoreFor) || 0),
+      scoreAgainst: Math.max(0, Number(mScoreAgainst) || 0),
+    });
+    setEditingMatchId(null);
+    showToast("Wedstrijdgegevens bijgewerkt");
+  };
+
+  const handleConfirmDeleteMatch = (matchId: string) => {
+    if (!onDeleteMatch) return;
+    onDeleteMatch(matchId);
+    setConfirmDeleteMatchId(null);
+    if (editingMatchId === matchId) setEditingMatchId(null);
+    showToast("Wedstrijd verwijderd en minuten herberekend");
+  };
 
   // POP state
   const [selectedPlayerId, setSelectedPlayerId] = useState(
@@ -226,8 +436,12 @@ export function TrainerView({
   const handleTeamSwitch = (nextTeam: AgeGroup) => {
     setTeamId(nextTeam);
     setEditSessionId(null);
+    setEditingMatchId(null);
+    setConfirmDeleteMatchId(null);
     setFilterStatus("all");
     setSearchQuery("");
+    setQuickInjuryPlayerId("");
+    setQuickInjuryNote("");
     const nextPlayers = state.players.filter((p) => p.teamId === nextTeam);
     setStarterIds(nextPlayers.slice(0, 11).map((p) => p.id));
     setGoalScorerId("");
@@ -236,13 +450,18 @@ export function TrainerView({
     if (first) {
       setSelectedPlayerId(first.id);
       const last = first.evaluations[first.evaluations.length - 1];
-      if (last) {
-        setTech(last.technical);
-        setTac(last.tactical);
-        setPhy(last.physical);
-        setMen(last.mental);
-        setFocusPoint(last.focusPoint);
-      }
+      setTech(last?.technical ?? 3);
+      setTac(last?.tactical ?? 3);
+      setPhy(last?.physical ?? 3);
+      setMen(last?.mental ?? 3);
+      setFocusPoint(last?.focusPoint ?? "");
+    } else {
+      setSelectedPlayerId("");
+      setTech(3);
+      setTac(3);
+      setPhy(3);
+      setMen(3);
+      setFocusPoint("");
     }
   };
 
@@ -250,13 +469,11 @@ export function TrainerView({
     setSelectedPlayerId(id);
     const found = players.find((pl) => pl.id === id);
     const last = found?.evaluations[found.evaluations.length - 1];
-    if (last) {
-      setTech(last.technical);
-      setTac(last.tactical);
-      setPhy(last.physical);
-      setMen(last.mental);
-      setFocusPoint(last.focusPoint);
-    }
+    setTech(last?.technical ?? 3);
+    setTac(last?.tactical ?? 3);
+    setPhy(last?.physical ?? 3);
+    setMen(last?.mental ?? 3);
+    setFocusPoint(last?.focusPoint ?? "");
   };
 
   const handleRpeColor = (val: number, active: boolean, passed: boolean) => {
@@ -287,6 +504,11 @@ export function TrainerView({
       .sort((a, b) => b.growth - a.growth)
       .slice(0, 5);
   }, [players]);
+
+  const getPlayerName = (playerId?: string) => {
+    if (!playerId) return "";
+    return state.players.find((p) => p.id === playerId)?.name ?? "";
+  };
 
   return (
     <div className="space-y-6">
@@ -340,6 +562,16 @@ export function TrainerView({
             </div>
           )}
 
+          {onSavePlayer && (tab === "dashboard" || tab === "attendance") && (
+            <button
+              type="button"
+              onClick={openCreatePlayerModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Speler toevoegen
+            </button>
+          )}
+
           {tab === "attendance" && activeTraining && (
             <>
               <button
@@ -373,6 +605,14 @@ export function TrainerView({
           )}
         </div>
       </div>
+
+      {/* Melding */}
+      {toastMsg && (
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
 
       {/* KPI Kaarten (altijd zichtbaar op Dashboard en Aanwezigheid) */}
       {(tab === "dashboard" || tab === "attendance") && (
@@ -514,6 +754,9 @@ export function TrainerView({
                   </span>
                 </div>
               ))}
+              {topGrowthPlayers.length === 0 && (
+                <p className="text-xs text-slate-500">Nog geen spelers in deze kern.</p>
+              )}
             </div>
           </div>
         </div>
@@ -626,6 +869,7 @@ export function TrainerView({
                     <th className="py-3 px-4">RPE Belasting (1-10)</th>
                     <th className="py-3 px-4">Seizoensminuten (50% norm)</th>
                     <th className="py-3 px-4">Werkpunt / Focus</th>
+                    {onSavePlayer && <th className="py-3 px-3 text-right">Actie</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -665,6 +909,7 @@ export function TrainerView({
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono">
                                 #{p.jerseyNumber} · {team.id}
+                                {p.promotionReady ? " · ★ Doorstroom" : ""}
                               </div>
                             </div>
                           </div>
@@ -800,9 +1045,32 @@ export function TrainerView({
                             {p.evaluations[p.evaluations.length - 1]?.focusPoint || "—"}
                           </span>
                         </td>
+
+                        {onSavePlayer && (
+                          <td className="py-3 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openEditPlayerModal(p)}
+                              title={`Bewerk ${p.name}`}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
+                  {filteredPlayers.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={onSavePlayer ? 7 : 6}
+                        className="py-8 text-center text-xs text-slate-500"
+                      >
+                        Geen spelers gevonden voor deze filter.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -840,165 +1108,369 @@ export function TrainerView({
 
       {/* TAB: WEDSTRIJDEN & MINUTEN */}
       {tab === "match" && (
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              onLogMatch(
-                team.id,
-                opponent,
-                scoreFor,
-                scoreAgainst,
-                team.seasonMinutesPerMatch,
-                starterIds,
-                goalScorerId || undefined,
-                assistProviderId || undefined
-              );
-              setOpponent("");
-              setMatchSavedMsg(true);
-              setTimeout(() => setMatchSavedMsg(false), 3000);
-            }}
-            className="lg:col-span-2 glass-card p-6 space-y-4"
-          >
-            <h2 className="font-bold text-lg">Wedstrijd &amp; speelminuten registreren</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                required
-                placeholder="Tegenstander (bijv. KRC Genk)"
-                value={opponent}
-                onChange={(e) => setOpponent(e.target.value)}
-                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
-              />
+        <div className="space-y-6">
+          <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onLogMatch(
+                  team.id,
+                  opponent,
+                  scoreFor,
+                  scoreAgainst,
+                  team.seasonMinutesPerMatch,
+                  starterIds,
+                  goalScorerId || undefined,
+                  assistProviderId || undefined
+                );
+                setOpponent("");
+                setGoalScorerId("");
+                setAssistProviderId("");
+                setMatchSavedMsg(true);
+                setTimeout(() => setMatchSavedMsg(false), 3000);
+              }}
+              className="lg:col-span-2 glass-card p-6 space-y-4"
+            >
+              <h2 className="font-bold text-lg">Wedstrijd &amp; speelminuten registreren</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Tegenstander (bijv. KRC Genk)"
+                  value={opponent}
+                  onChange={(e) => setOpponent(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    value={scoreFor}
+                    onChange={(e) => setScoreFor(Number(e.target.value))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
+                  />
+                  <span className="font-bold">-</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={scoreAgainst}
+                    onChange={(e) => setScoreAgainst(Number(e.target.value))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
+                  />
+                </div>
+                <div className="text-xs text-slate-500 flex items-center">
+                  Basiself:{" "}
+                  <strong className="ml-1 text-slate-900 dark:text-white">
+                    {starterIds.length}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {players.map((p) => {
+                  const active = starterIds.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        setStarterIds((prev) =>
+                          prev.includes(p.id)
+                            ? prev.filter((x) => x !== p.id)
+                            : [...prev, p.id]
+                        )
+                      }
+                      className={`px-3 py-2.5 rounded-xl text-left text-xs font-medium border transition ${
+                        active
+                          ? "bg-[#10B981]/15 border-[#10B981] text-slate-900 dark:text-white"
+                          : "border-slate-200 dark:border-slate-800 text-slate-500"
+                      }`}
+                    >
+                      <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={goalScorerId}
+                  onChange={(e) => setGoalScorerId(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                >
+                  <option value="">Doelpuntmaker (optioneel)</option>
+                  {players.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={assistProviderId}
+                  onChange={(e) => setAssistProviderId(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                >
+                  <option value="">Assist (optioneel)</option>
+                  {players.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
+                >
+                  Wedstrijd opslaan
+                </button>
+                {matchSavedMsg && (
+                  <span className="text-sm font-semibold text-emerald-600">
+                    Opgeslagen!
+                  </span>
+                )}
+              </div>
+            </form>
+
+            <div className="glass-card p-6 space-y-3">
+              <h3 className="font-bold">Speelminuten % (50% norm)</h3>
+              <div className="space-y-2.5 max-h-[480px] overflow-y-auto pr-1">
+                {players.map((p) => {
+                  const pct = getPlayerMinutesPercentage(state, p.id);
+                  const low = pct < 50;
+                  return (
+                    <div key={p.id} className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium truncate">{p.name}</span>
+                        <span
+                          className={
+                            low
+                              ? "text-amber-600 font-bold tabular-nums"
+                              : "text-slate-500 tabular-nums"
+                          }
+                        >
+                          {pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            low ? "bg-amber-500" : "bg-[#059669]"
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                        <div className="absolute left-[50%] top-0 w-0.5 h-full bg-slate-300 dark:bg-slate-600" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Gespeelde wedstrijden (historiek) */}
+          <section className="glass-card p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  value={scoreFor}
-                  onChange={(e) => setScoreFor(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
-                />
-                <span className="font-bold">-</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={scoreAgainst}
-                  onChange={(e) => setScoreAgainst(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm text-center font-bold"
-                />
+                <Trophy className="w-4 h-4 text-[#10B981]" />
+                <h3 className="font-bold text-sm">
+                  Gespeelde wedstrijden ({teamMatches.length})
+                </h3>
               </div>
-              <div className="text-xs text-slate-500 flex items-center">
-                Basiself:{" "}
-                <strong className="ml-1 text-slate-900 dark:text-white">
-                  {starterIds.length}
-                </strong>
+              <span className="text-[11px] text-slate-400">
+                Verwijderen herrekent automatisch de speelminuten
+              </span>
+            </div>
+
+            {teamMatches.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Nog geen wedstrijden geregistreerd voor {team.name}.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {teamMatches.map((m) => {
+                  const outcome =
+                    m.scoreFor > m.scoreAgainst
+                      ? { label: "W", cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" }
+                      : m.scoreFor === m.scoreAgainst
+                      ? { label: "G", cls: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" }
+                      : { label: "V", cls: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300" };
+
+                  const scorers = (m.stats ?? [])
+                    .filter((s) => s.goals > 0)
+                    .map((s) => {
+                      const n = getPlayerName(s.playerId);
+                      return n ? (s.goals > 1 ? `${n} (${s.goals})` : n) : "";
+                    })
+                    .filter(Boolean);
+                  if (scorers.length === 0 && m.goalScorerId) {
+                    const fallback = getPlayerName(m.goalScorerId);
+                    if (fallback) scorers.push(fallback);
+                  }
+
+                  const assists = (m.stats ?? [])
+                    .filter((s) => s.assists > 0)
+                    .map((s) => {
+                      const n = getPlayerName(s.playerId);
+                      return n ? (s.assists > 1 ? `${n} (${s.assists})` : n) : "";
+                    })
+                    .filter(Boolean);
+                  if (assists.length === 0 && m.assistProviderId) {
+                    const fallback = getPlayerName(m.assistProviderId);
+                    if (fallback) assists.push(fallback);
+                  }
+
+                  const isEditing = editingMatchId === m.id;
+                  const confirming = confirmDeleteMatchId === m.id;
+
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-3.5"
+                    >
+                      {isEditing ? (
+                        <form onSubmit={handleSaveMatchEdit} className="space-y-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                            <input
+                              type="date"
+                              value={mDate}
+                              onChange={(e) => setMDate(e.target.value)}
+                              className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                            />
+                            <input
+                              type="text"
+                              required
+                              value={mOpponent}
+                              onChange={(e) => setMOpponent(e.target.value)}
+                              className="sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium"
+                            />
+                            <select
+                              value={mIsHome ? "home" : "away"}
+                              onChange={(e) => setMIsHome(e.target.value === "home")}
+                              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                            >
+                              <option value="home">Thuis</option>
+                              <option value="away">Uit</option>
+                            </select>
+                            <div className="sm:col-span-3 flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                value={mScoreFor}
+                                onChange={(e) => setMScoreFor(Number(e.target.value))}
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-center font-bold"
+                              />
+                              <span className="text-xs font-bold">-</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={mScoreAgainst}
+                                onChange={(e) => setMScoreAgainst(Number(e.target.value))}
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-center font-bold"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMatchId(null)}
+                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                            >
+                              Annuleer
+                            </button>
+                            <button
+                              type="submit"
+                              className="px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+                            >
+                              Opslaan
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className={`w-7 h-7 rounded-lg text-xs font-extrabold flex items-center justify-center shrink-0 ${outcome.cls}`}
+                            >
+                              {outcome.label}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2 text-sm">
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {m.isHome ? `${team.id} – ${m.opponent}` : `${m.opponent} – ${team.id}`}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-extrabold tabular-nums">
+                                  {m.scoreFor} - {m.scoreAgainst}
+                                </span>
+                                <span className="text-[11px] text-slate-500 font-medium">
+                                  {m.isHome ? "Thuis" : "Uit"}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                                <span className="inline-flex items-center gap-1">
+                                  <Calendar className="w-3 h-3" /> {m.date} · {m.durationMinutes} min
+                                </span>
+                                {scorers.length > 0 && (
+                                  <span>Goals: {scorers.join(", ")}</span>
+                                )}
+                                {assists.length > 0 && (
+                                  <span>Assists: {assists.join(", ")}</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {onUpdateMatch && (
+                              <button
+                                type="button"
+                                onClick={() => openEditMatch(m)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:border-emerald-400 transition"
+                              >
+                                <Pencil className="w-3 h-3 text-emerald-600" /> Bewerk
+                              </button>
+                            )}
+                            {onDeleteMatch &&
+                              (confirming ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleConfirmDeleteMatch(m.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                                  >
+                                    Zeker wissen?
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMatchId(null)}
+                                    className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                                  >
+                                    Annuleer
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMatchId(m.id)}
+                                  title="Wedstrijd verwijderen"
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {players.map((p) => {
-                const active = starterIds.includes(p.id);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() =>
-                      setStarterIds((prev) =>
-                        prev.includes(p.id)
-                          ? prev.filter((x) => x !== p.id)
-                          : [...prev, p.id]
-                      )
-                    }
-                    className={`px-3 py-2.5 rounded-xl text-left text-xs font-medium border transition ${
-                      active
-                        ? "bg-[#10B981]/15 border-[#10B981] text-slate-900 dark:text-white"
-                        : "border-slate-200 dark:border-slate-800 text-slate-500"
-                    }`}
-                  >
-                    <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
-                    {p.name}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <select
-                value={goalScorerId}
-                onChange={(e) => setGoalScorerId(e.target.value)}
-                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              >
-                <option value="">Doelpuntmaker (optioneel)</option>
-                {players.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={assistProviderId}
-                onChange={(e) => setAssistProviderId(e.target.value)}
-                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              >
-                <option value="">Assist (optioneel)</option>
-                {players.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="submit"
-                className="px-5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
-              >
-                Wedstrijd opslaan
-              </button>
-              {matchSavedMsg && (
-                <span className="text-sm font-semibold text-emerald-600">
-                  Opgeslagen!
-                </span>
-              )}
-            </div>
-          </form>
-
-          <div className="glass-card p-6 space-y-3">
-            <h3 className="font-bold">Speelminuten % (50% norm)</h3>
-            <div className="space-y-2.5 max-h-[480px] overflow-y-auto pr-1">
-              {players.map((p) => {
-                const pct = getPlayerMinutesPercentage(state, p.id);
-                const low = pct < 50;
-                return (
-                  <div key={p.id} className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="font-medium truncate">{p.name}</span>
-                      <span
-                        className={
-                          low
-                            ? "text-amber-600 font-bold tabular-nums"
-                            : "text-slate-500 tabular-nums"
-                        }
-                      >
-                        {pct}%
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${
-                          low ? "bg-amber-500" : "bg-[#059669]"
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                      <div className="absolute left-[50%] top-0 w-0.5 h-full bg-slate-300 dark:bg-slate-600" />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+            )}
+          </section>
+        </div>
       )}
 
       {/* TAB: POP EVALUATIES */}
@@ -1125,22 +1597,28 @@ export function TrainerView({
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Evaluatiehistoriek
               </div>
-              <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-                {[...activePlayer.evaluations].reverse().map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs flex flex-col gap-1"
-                  >
-                    <div className="flex justify-between font-semibold">
-                      <span>{ev.date}</span>
-                      <span>
-                        T:{ev.technical} · Ta:{ev.tactical} · F:{ev.physical} · M:{ev.mental}
-                      </span>
+              {activePlayer.evaluations.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Nog geen evaluaties geregistreerd voor deze speler.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                  {[...activePlayer.evaluations].reverse().map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs flex flex-col gap-1"
+                    >
+                      <div className="flex justify-between font-semibold">
+                        <span>{ev.date}</span>
+                        <span>
+                          T:{ev.technical} · Ta:{ev.tactical} · F:{ev.physical} · M:{ev.mental}
+                        </span>
+                      </div>
+                      <div className="text-slate-500">{ev.focusPoint}</div>
                     </div>
-                    <div className="text-slate-500">{ev.focusPoint}</div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -1148,48 +1626,265 @@ export function TrainerView({
 
       {/* TAB: MEDISCH & KINESITHERAPIE */}
       {tab === "medical" && (
-        <section className="glass-card p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <HeartPulse className="w-5 h-5 text-rose-500" />
-              <h2 className="font-bold">Medisch &amp; Return-to-Play ({team.name})</h2>
+        <section className="space-y-4">
+          <div className="glass-card p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <HeartPulse className="w-5 h-5 text-rose-500" />
+                <h2 className="font-bold">Medisch &amp; Return-to-Play ({team.name})</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab("attendance")}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Status bekijken bij Aanwezigheid
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setTab("attendance")}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Status aanpassen bij Aanwezigheid
-            </button>
+
+            {injuredPlayers.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                Geen actieve blessures gemeld binnen {team.name}.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {injuredPlayers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-sm">
+                          #{p.jerseyNumber} {p.name} ({p.position})
+                        </div>
+                        <div className="text-xs text-rose-700 dark:text-rose-300 mt-1">
+                          {p.injuryNote || "Gemarkeerd als geblesseerd op laatste sessie"}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200 shrink-0">
+                        RTP-opvolging
+                      </span>
+                    </div>
+
+                    {onSavePlayer && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/70 dark:border-rose-900/40">
+                        <button
+                          type="button"
+                          onClick={() => openEditPlayerModal(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-emerald-400"
+                        >
+                          <Pencil className="w-3 h-3" /> Notitie aanpassen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMarkRecovered(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> Hersteld verklaren
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          {injuredPlayers.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              Geen actieve blessures gemeld binnen {team.name}.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {injuredPlayers.map((p) => (
-                <div
-                  key={p.id}
-                  className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 flex items-center justify-between gap-3"
+          {onSavePlayer && healthyPlayers.length > 0 && (
+            <form onSubmit={handleQuickAddInjury} className="glass-card p-5 space-y-3">
+              <h3 className="font-bold text-sm">Nieuwe blessure registreren</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <select
+                  required
+                  value={quickInjuryPlayerId}
+                  onChange={(e) => setQuickInjuryPlayerId(e.target.value)}
+                  className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                 >
-                  <div>
-                    <div className="font-semibold text-sm">
+                  <option value="">Kies een fitte speler...</option>
+                  {healthyPlayers.map((p) => (
+                    <option key={p.id} value={p.id}>
                       #{p.jerseyNumber} {p.name} ({p.position})
-                    </div>
-                    <div className="text-xs text-rose-700 dark:text-rose-300 mt-1">
-                      {p.injuryNote || "Gemarkeerd als geblesseerd op laatste sessie"}
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 shrink-0">
-                    RTP-opvolging
-                  </span>
-                </div>
-              ))}
-            </div>
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={quickInjuryNote}
+                  onChange={(e) => setQuickInjuryNote(e.target.value)}
+                  placeholder="Blessure & prognose (bijv. Verstuikte enkel · 2 weken rust)"
+                  className="sm:col-span-5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                />
+                <button
+                  type="submit"
+                  className="sm:col-span-3 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition"
+                >
+                  Blessure melden
+                </button>
+              </div>
+            </form>
           )}
         </section>
+      )}
+
+      {/* MODAL: SPELER TOEVOEGEN / BEWERKEN */}
+      {playerModalOpen && onSavePlayer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm"
+          onClick={() => setPlayerModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-base text-slate-900 dark:text-white">
+                {editingPlayerId ? "Speler bewerken" : `Nieuwe speler (${team.id})`}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPlayerModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePlayerFormSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Volledige naam
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  placeholder="Bijv. Lukas Peeters"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Rugnummer
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    required
+                    value={pJersey}
+                    onChange={(e) => setPJersey(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Positie
+                  </label>
+                  <select
+                    value={pPosition}
+                    onChange={(e) => setPPosition(e.target.value as PlayerPosition)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  >
+                    {POSITION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Reeds gespeelde seizoensminuten
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pMinutes}
+                  onChange={(e) => setPMinutes(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-sm tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Blessurenotitie / RTP-opmerking (laat leeg indien fit)
+                </label>
+                <input
+                  type="text"
+                  value={pInjuryNote}
+                  onChange={(e) => setPInjuryNote(e.target.value)}
+                  placeholder="Bijv. Hamstring verrekking · terug verwacht 15/01"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pPromotionReady}
+                  onChange={(e) => setPPromotionReady(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Klaar voor doorstroom naar hogere categorie</span>
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                {editingPlayerId && onDeletePlayer ? (
+                  confirmDeletePlayer ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleConfirmDeletePlayer}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                      >
+                        Definitief wissen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePlayer(false)}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                      >
+                        Annuleer
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePlayer(true)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Verwijder speler
+                    </button>
+                  )
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPlayerModalOpen(false)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    Annuleer
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+                  >
+                    {editingPlayerId ? "Opslaan" : "Toevoegen"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
