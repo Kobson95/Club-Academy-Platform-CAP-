@@ -11,8 +11,9 @@ export type AttendanceStatus = "present" | "injury" | "sick" | "school";
 export interface UserAccount {
   id: string;
   name: string;
-  email: string;
-  password: string;
+  email?: string;
+  password?: string;
+  pin?: string;
   role: UserRole;
   title: string;
   teamId?: AgeGroup;
@@ -26,6 +27,7 @@ export interface PlayerEvaluation {
   physical: number;
   mental: number;
   focusPoint: string;
+  notes?: string;
 }
 
 export interface Player {
@@ -34,9 +36,10 @@ export interface Player {
   name: string;
   jerseyNumber: number;
   position: PlayerPosition;
-  minutesPlayed: number;
-  goals: number;
-  assists: number;
+  minutesPlayedSeason: number;
+  minutesPlayed?: number;
+  goals?: number;
+  assists?: number;
   injuryNote?: string;
   promotionReady?: boolean;
   evaluations: PlayerEvaluation[];
@@ -89,10 +92,14 @@ export interface MatchRecord {
   opponent: string;
   scoreFor: number;
   scoreAgainst: number;
-  durationMinutes: number;
-  starterIds: string[];
+  durationMinutes?: number;
+  durationMin?: number;
+  starterIds?: string[];
   goalScorerId?: string;
   assistProviderId?: string;
+  goalScorerIds?: string[];
+  assistProviderIds?: string[];
+  minutesByPlayer?: Record<string, number>;
 }
 
 export interface Team {
