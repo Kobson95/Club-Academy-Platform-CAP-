@@ -944,12 +944,19 @@ export function TrainerView({
           <div className="glass-card overflow-hidden">
             {/* Toolbar */}
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#10B981]" />
-                <span className="font-bold text-sm text-slate-800 dark:text-white">
-                  Volledige kern · {filteredSquadPlayers.length} van{" "}
-                  {players.length} spelers
-                </span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#10B981]" />
+                  <span className="font-bold text-sm text-slate-800 dark:text-white">
+                    Volledige kern · {filteredSquadPlayers.length} van{" "}
+                    {players.length} spelers
+                  </span>
+                </div>
+                {onSavePlayer && (
+                  <span className="text-[11px] text-slate-400">
+                    Klik op een speler of op Bewerk om aan te passen
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -977,18 +984,20 @@ export function TrainerView({
               </div>
             </div>
 
-            {/* Tabel */}
+            {/* Tabel (compact + vastgepinde Beheren-kolom) */}
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50/70 dark:bg-slate-900/40">
-                    <th className="py-3 px-4">Nr</th>
-                    <th className="py-3 px-4">Speler</th>
-                    <th className="py-3 px-3">Positie</th>
-                    <th className="py-3 px-3">Status</th>
-                    <th className="py-3 px-4">Seizoensminuten (50% norm)</th>
-                    <th className="py-3 px-4">POP &amp; Werkpunt</th>
-                    <th className="py-3 px-4 text-right">Beheren</th>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50 dark:bg-slate-900">
+                    <th className="py-2.5 px-2.5 w-10">Nr</th>
+                    <th className="py-2.5 px-2.5">Speler</th>
+                    <th className="py-2.5 px-2">Pos.</th>
+                    <th className="py-2.5 px-2">Status</th>
+                    <th className="py-2.5 px-2.5">Minuten (50%)</th>
+                    <th className="py-2.5 px-2.5">POP &amp; Focus</th>
+                    <th className="py-2.5 px-3 text-right sticky right-0 z-10 bg-slate-50 dark:bg-slate-900 border-l border-slate-100 dark:border-slate-800">
+                      Beheren
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -1009,44 +1018,47 @@ export function TrainerView({
                     return (
                       <tr
                         key={p.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                        onClick={() => onSavePlayer && openEditPlayerModal(p)}
+                        className={`group hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors ${
+                          onSavePlayer ? "cursor-pointer" : ""
+                        }`}
                       >
-                        <td className="py-3 px-4 font-mono text-xs font-bold text-slate-500">
+                        <td className="py-2.5 px-2.5 font-mono text-xs font-bold text-slate-500 whitespace-nowrap">
                           #{p.jerseyNumber}
                         </td>
 
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
+                        <td className="py-2.5 px-2.5">
+                          <div className="flex items-center gap-2">
                             <div
-                              className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                              className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                                 AVATAR_COLORS[p.position] ?? AVATAR_COLORS.MID
                               }`}
                             >
                               {initials}
                             </div>
-                            <div>
-                              <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white text-[13px] whitespace-nowrap">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white text-xs whitespace-nowrap">
                                 <span>{p.name}</span>
                                 {p.promotionReady && (
                                   <span
                                     title="Klaar voor doorstroom"
-                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 text-[10px] font-bold"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 text-[9px] font-bold"
                                   >
                                     <Star className="w-2.5 h-2.5 fill-current" />
                                     Doorstroom
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[10px] text-slate-400">
+                              <div className="text-[10px] text-slate-400 whitespace-nowrap">
                                 {team.name} · {p.minutesPlayedSeason} min
                               </div>
                             </div>
                           </div>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-2">
                           <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
                               POSITION_COLORS[p.position] ?? POSITION_COLORS.MID
                             }`}
                           >
@@ -1054,25 +1066,25 @@ export function TrainerView({
                           </span>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-2">
                           {injured ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-900 text-[11px] font-semibold whitespace-nowrap">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-900 text-[10px] font-semibold whitespace-nowrap">
                               Blessure
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 text-[11px] font-semibold whitespace-nowrap">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 text-[10px] font-semibold whitespace-nowrap">
                               Fit
                             </span>
                           )}
                           {p.injuryNote && (
-                            <div className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5 max-w-[160px] truncate">
+                            <div className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5 max-w-[115px] truncate">
                               {p.injuryNote}
                             </div>
                           )}
                         </td>
 
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2 min-w-[130px]">
+                        <td className="py-2.5 px-2.5">
+                          <div className="flex items-center gap-1.5 min-w-[95px] max-w-[125px]">
                             <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
                               <div
                                 className={`h-full rounded-full ${
@@ -1098,8 +1110,8 @@ export function TrainerView({
                           </div>
                         </td>
 
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2 text-xs">
+                        <td className="py-2.5 px-2.5">
+                          <div className="flex items-center gap-1.5 text-xs">
                             <span className="font-bold text-slate-900 dark:text-white tabular-nums">
                               {avgPop}
                               {avgPop !== "—" && (
@@ -1114,28 +1126,32 @@ export function TrainerView({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
+                          <div className="text-[10px] text-slate-500 truncate max-w-[130px]">
                             {focus || "Nog geen werkpunt"}
                           </div>
                         </td>
 
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-2.5 px-3 text-right sticky right-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-l border-slate-100 dark:border-slate-800 whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 selectPlayer(p.id);
                                 setTab("pop");
                               }}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-slate-400 transition"
+                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-slate-400 transition"
                             >
                               POP
                             </button>
                             {onSavePlayer && (
                               <button
                                 type="button"
-                                onClick={() => openEditPlayerModal(p)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditPlayerModal(p);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition"
                               >
                                 <Pencil className="w-3 h-3" /> Bewerk
                               </button>
@@ -1286,15 +1302,17 @@ export function TrainerView({
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50/70 dark:bg-slate-900/40">
-                    <th className="py-3 px-4">Speler</th>
-                    <th className="py-3 px-3">Positie</th>
-                    <th className="py-3 px-3">Status</th>
-                    <th className="py-3 px-4">RPE Belasting (1-10)</th>
-                    <th className="py-3 px-4">Seizoensminuten (50% norm)</th>
-                    <th className="py-3 px-4">Werkpunt / Focus</th>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[10px] font-semibold text-slate-400 uppercase tracking-wider bg-slate-50 dark:bg-slate-900">
+                    <th className="py-2.5 px-3">Speler</th>
+                    <th className="py-2.5 px-2">Pos.</th>
+                    <th className="py-2.5 px-2">Status</th>
+                    <th className="py-2.5 px-3">RPE Belasting (1-10)</th>
+                    <th className="py-2.5 px-3">Minuten (50%)</th>
+                    <th className="py-2.5 px-3">Werkpunt / Focus</th>
                     {onSavePlayer && (
-                      <th className="py-3 px-3 text-right">Actie</th>
+                      <th className="py-2.5 px-3 text-right sticky right-0 z-10 bg-slate-50 dark:bg-slate-900 border-l border-slate-100 dark:border-slate-800">
+                        Bewerk
+                      </th>
                     )}
                   </tr>
                 </thead>
@@ -1318,19 +1336,19 @@ export function TrainerView({
                     return (
                       <tr
                         key={p.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                        className="group hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                       >
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
                             <div
-                              className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                              className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                                 AVATAR_COLORS[p.position] ?? AVATAR_COLORS.MID
                               }`}
                             >
                               {initials}
                             </div>
                             <div>
-                              <div className="font-semibold text-slate-900 dark:text-white text-[13px] whitespace-nowrap">
+                              <div className="font-semibold text-slate-900 dark:text-white text-xs whitespace-nowrap">
                                 {p.name}
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono">
@@ -1341,9 +1359,9 @@ export function TrainerView({
                           </div>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-2">
                           <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
                               POSITION_COLORS[p.position] ?? POSITION_COLORS.MID
                             }`}
                           >
@@ -1351,7 +1369,7 @@ export function TrainerView({
                           </span>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-2">
                           <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/60 dark:border-slate-700/60">
                             {(
                               [
@@ -1412,7 +1430,7 @@ export function TrainerView({
                           </div>
                         </td>
 
-                        <td className="py-3 px-4">
+                        <td className="py-2.5 px-3">
                           {rec.status === "injury" ? (
                             <span className="text-xs text-rose-600 dark:text-rose-400 font-medium whitespace-nowrap">
                               {p.injuryNote || "Blessure (Return-to-play)"}
@@ -1452,8 +1470,8 @@ export function TrainerView({
                           )}
                         </td>
 
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2 min-w-[140px]">
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1.5 min-w-[95px]">
                             <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
                               <div
                                 className={`h-full rounded-full ${
@@ -1479,20 +1497,20 @@ export function TrainerView({
                           </div>
                         </td>
 
-                        <td className="py-3 px-4">
-                          <span className="text-xs text-slate-600 dark:text-slate-400">
+                        <td className="py-2.5 px-3">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400 block max-w-[145px] truncate">
                             {p.evaluations[p.evaluations.length - 1]
                               ?.focusPoint || "—"}
                           </span>
                         </td>
 
                         {onSavePlayer && (
-                          <td className="py-3 px-3 text-right">
+                          <td className="py-2.5 px-3 text-right sticky right-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-l border-slate-100 dark:border-slate-800">
                             <button
                               type="button"
                               onClick={() => openEditPlayerModal(p)}
                               title={`Bewerk ${p.name}`}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
