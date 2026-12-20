@@ -1,15 +1,37 @@
 "use client";
 
-import { useState } from "react";
-import { Download, FileUp, Plus, Sparkles, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Layers,
+  MapPin,
+  Plus,
+  Printer,
+  Save,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import {
+  createEmptyDiagram,
+  PitchDesigner,
+  PitchDiagramData,
+  PitchPreview,
+  renderDiagramToSvgString,
+} from "./PitchDesigner";
 import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
-import { exportTrainingSheet } from "@/lib/store";
-import { AgeGroup, TrainingAttachment, TrainingBlock, TrainingSession } from "@/lib/types";
+import {
+  AcademyState,
+  AgeGroup,
+  TrainingAttachment,
+  TrainingBlock,
+} from "@/lib/types";
 
 interface Props {
   teamId: AgeGroup;
   coachName: string;
-  trainings: TrainingSession[];
+  trainings: AcademyState["trainings"];
   onCreateTraining: (input: {
     teamId: AgeGroup;
     title: string;
@@ -21,319 +43,803 @@ interface Props {
   }) => void;
 }
 
-export function TrainingBuilder({ teamId, coachName, trainings, onCreateTraining }: Props) {
-  const categoryThemes = getThemesForCategory(teamId);
+type BuilderView = "create" | "library";
 
-  const [title, setTitle] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [selectedThemes, setSelectedThemes] = useState<string[]>(() =>
-    categoryThemes[0] ? [categoryThemes[0].id] : []
+const PART_OPTIONS = ["Opwarming", "Kern 1", "Kern 2", "Spelvorm / Slot"];
+
+const PART_STYLES: Record<string, { badge: string; bar: string }> = {
+  Opwarming: {
+    badge: "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800",
+    bar: "bg-sky-500",
+  },
+  "Kern 1": {
+    badge: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800",
+    bar: "bg-emerald-500",
+  },
+  "Kern 2": {
+    badge: "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800",
+    bar: "bg-indigo-500",
+  },
+  "Spelvorm / Slot": {
+    badge: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800",
+    bar: "bg-amber-500",
+  },
+};
+
+function getPartStyle(part: string) {
+  return (
+    PART_STYLES[part] ?? {
+      badge: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+      bar: "bg-slate-500",
+    }
   );
-  const [attachment, setAttachment] = useState<TrainingAttachment | undefined>(undefined);
-  const [blocks, setBlocks] = useState<TrainingBlock[]>([
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function createInitialBlocks(): TrainingBlock[] {
+  return [
     {
-      id: "b1",
+      id: `blk-${Date.now()}-1`,
       part: "Opwarming",
-      title: "Balgewenning & korte combinaties",
+      title: "Rondo 5v2 met snelle omschakeling",
       durationMin: 15,
-      coachingPoints: "Kwaliteit van eerste balaanname en tempo.",
+      fieldSize: "12m × 12m · 7 spelers",
+      organization: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden. Max. 2 balcontacten.",
+      coachingPoints: "Open lichaamshouding aannemen\nScannen voor de balaanname\nDirect druk zetten bij balverlies",
+      notes: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden.",
+      description: "5 aanvallers op de buitenlijnen, 2 verdedigers in het midden.",
+      diagram: createEmptyDiagram("blank"),
     },
     {
-      id: "b2",
+      id: `blk-${Date.now()}-2`,
       part: "Kern 1",
-      title: "Positiespel met thema-accent",
+      title: "Positiespel 4v4 + 2 neutrale jokers",
       durationMin: 25,
-      coachingPoints: "Hoek maken, scannen voor balbezit.",
+      fieldSize: "30m × 22m · 10 spelers",
+      organization: "Scoor door van de ene neutrale speler naar de overkant te spelen. Verdedigers mogen bij balwinst direct scoren op 2 minidoeltjes.",
+      coachingPoints: "Driehoeken vormen rond de baldrager\nTussen de linies aanspeelbaar komen\nTempo houden in de balcirculatie",
+      notes: "Positiespel met 2 neutrale eindspelers en 4 minidoeltjes.",
+      description: "Positiespel met 2 neutrale eindspelers en 4 minidoeltjes.",
+      diagram: createEmptyDiagram("half"),
     },
     {
-      id: "b3",
-      part: "Wedstrijdvorm",
-      title: "Partijspel met scoringsbonus op thema",
-      durationMin: 30,
-      coachingPoints: "Directe omschakeling toepassen.",
+      id: `blk-${Date.now()}-3`,
+      part: "Spelvorm / Slot",
+      title: "Thema-wedstrijd 7v7 op half veld",
+      durationMin: 25,
+      fieldSize: "Half veld · 2 grote doelen",
+      organization: "Vrij spel waarbij een doelpunt na opbouw via het middenveld dubbel telt.",
+      coachingPoints: "Durven inspelen in het centrum\nNa balverlies binnen 5 seconden druk op de bal",
+      notes: "Wedstrijdvorm gericht op de getrainde spelprincipes.",
+      description: "Wedstrijdvorm gericht op de getrainde spelprincipes.",
+      diagram: createEmptyDiagram("half"),
     },
-  ]);
+  ];
+}
+
+function printVisualTrainingSheet(
+  session: {
+    title: string;
+    date: string;
+    teamId: AgeGroup;
+    durationMin: number;
+    themeIds: string[];
+    blocks: TrainingBlock[];
+  },
+  coachName: string
+) {
+  const themes = RBFA_THEMES.filter((t) => session.themeIds.includes(t.id));
+  const themeBadges = themes
+    .map(
+      (th) =>
+        `<span style="display:inline-block;padding:3px 8px;border-radius:999px;background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;font-size:11px;font-weight:700;margin-right:6px;margin-bottom:4px;">[${escapeHtml(th.phase)}] ${escapeHtml(th.title)}</span>`
+    )
+    .join("");
+
+  const blocksHtml = session.blocks
+    .map((b, idx) => {
+      const org = b.organization || b.description || b.notes || "Geen organisatie ingevuld.";
+      const points = (b.coachingPoints || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const svgMarkup = b.diagram
+        ? renderDiagramToSvgString(b.diagram)
+        : renderDiagramToSvgString(createEmptyDiagram("half"));
+
+      return `
+        <div style="page-break-inside:avoid;border:1px solid #CBD5E1;border-radius:12px;padding:14px;margin-bottom:14px;background:#FFFFFF;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #E2E8F0;padding-bottom:8px;margin-bottom:12px;">
+            <div>
+              <span style="display:inline-block;padding:2px 8px;border-radius:6px;background:#0F172A;color:#FFFFFF;font-size:10px;font-weight:700;text-transform:uppercase;margin-right:8px;">
+                ${idx + 1}. ${escapeHtml(b.part)}
+              </span>
+              <strong style="font-size:15px;color:#0F172A;">${escapeHtml(b.title)}</strong>
+            </div>
+            <div style="font-size:12px;font-weight:700;color:#059669;">
+              ${b.durationMin} min${b.fieldSize ? ` · ${escapeHtml(b.fieldSize)}` : ""}
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:14px;align-items:start;">
+            <div>${svgMarkup}</div>
+            <div style="font-size:12px;line-height:1.5;color:#334155;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#64748B;margin-bottom:4px;">
+                Organisatie &amp; Verloop
+              </div>
+              <p style="margin:0 0 12px 0;white-space:pre-line;">${escapeHtml(org)}</p>
+              ${
+                points.length > 0
+                  ? `<div style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#059669;margin-bottom:4px;">
+                      Coachingpunten
+                    </div>
+                    <ul style="margin:0;padding-left:16px;">
+                      ${points.map((pt) => `<li style="margin-bottom:3px;">${escapeHtml(pt)}</li>`).join("")}
+                    </ul>`
+                  : ""
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const html = `<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <title>Trainingsfiche — ${escapeHtml(session.title)}</title>
+  <style>
+    @page { size: A4; margin: 12mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0F172A; background: #F8FAFC; margin: 0; padding: 16px; }
+    @media print { body { background: #FFFFFF; padding: 0; } .no-print { display: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="no-print" style="margin-bottom:14px;display:flex;justify-content:flex-end;gap:8px;">
+    <button onclick="window.print()" style="background:#0F172A;color:#FFF;border:none;padding:8px 14px;border-radius:8px;font-weight:700;cursor:pointer;">
+      Afdrukken / Opslaan als PDF
+    </button>
+  </div>
+  <div style="background:#090E1A;color:#FFFFFF;padding:16px 20px;border-radius:12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;">
+    <div>
+      <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#34D399;font-weight:700;">CAP Academy · Trainingsfiche</div>
+      <h1 style="margin:4px 0 0 0;font-size:20px;">${escapeHtml(session.title)}</h1>
+    </div>
+    <div style="text-align:right;font-size:12px;color:#CBD5E1;">
+      <div><strong>${escapeHtml(session.teamId)}</strong> · Coach ${escapeHtml(coachName)}</div>
+      <div>${escapeHtml(session.date)} · Totale duur: <strong>${session.durationMin} min</strong></div>
+    </div>
+  </div>
+  ${themeBadges ? `<div style="margin-bottom:14px;">${themeBadges}</div>` : ""}
+  ${blocksHtml}
+</body>
+</html>`;
+
+  const win = window.open("", "_blank");
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  } else {
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `trainingsfiche-${session.teamId}-${session.date}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+}
+
+export function TrainingBuilder({
+  teamId,
+  coachName,
+  trainings,
+  onCreateTraining,
+}: Props) {
+  const [view, setView] = useState<BuilderView>("create");
+  const [title, setTitle] = useState("Opbouw van achteruit & omschakeling");
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedThemeIds, setSelectedThemeIds] = useState<string[]>([]);
+  const [blocks, setBlocks] = useState<TrainingBlock[]>(() => createInitialBlocks());
+  const [activeBlockIdx, setActiveBlockIdx] = useState(0);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const categoryThemes = useMemo(() => getThemesForCategory(teamId), [teamId]);
+  const totalMinutes = useMemo(
+    () => blocks.reduce((sum, b) => sum + (Number(b.durationMin) || 0), 0),
+    [blocks]
+  );
+
+  const safeIdx = Math.min(activeBlockIdx, Math.max(0, blocks.length - 1));
+  const currentBlock = blocks[safeIdx];
+
+  const updateBlock = (index: number, patch: Partial<TrainingBlock>) => {
+    setBlocks((prev) =>
+      prev.map((blk, idx) => {
+        if (idx !== index) return blk;
+        const nextOrg = patch.organization ?? blk.organization;
+        return {
+          ...blk,
+          ...patch,
+          notes: nextOrg,
+          description: nextOrg,
+        };
+      })
+    );
+  };
+
+  const handleAddBlock = () => {
+    const nextPart = PART_OPTIONS[Math.min(blocks.length, PART_OPTIONS.length - 1)];
+    const newBlock: TrainingBlock = {
+      id: `blk-${Date.now()}`,
+      part: nextPart,
+      title: `Nieuwe oefening ${blocks.length + 1}`,
+      durationMin: 15,
+      fieldSize: "25m × 20m",
+      organization: "",
+      coachingPoints: "",
+      notes: "",
+      description: "",
+      diagram: createEmptyDiagram("half"),
+    };
+    setBlocks((prev) => [...prev, newBlock]);
+    setActiveBlockIdx(blocks.length);
+  };
+
+  const handleRemoveBlock = (index: number) => {
+    if (blocks.length <= 1) return;
+    setBlocks((prev) => prev.filter((_, idx) => idx !== index));
+    setActiveBlockIdx((prev) => Math.max(0, Math.min(prev, blocks.length - 2)));
+  };
 
   const toggleTheme = (id: string) => {
-    setSelectedThemes((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setSelectedThemeIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setAttachment({
-        fileName: file.name,
-        fileType: file.type || "application/octet-stream",
-        dataUrl: typeof reader.result === "string" ? reader.result : "",
-      });
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const totalDuration = blocks.reduce((acc, b) => acc + b.durationMin, 0);
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    onCreateTraining({
+  const handleSaveSession = (alsoPrint = false) => {
+    const cleanTitle = title.trim() || `Training ${teamId} (${date})`;
+    const payload = {
       teamId,
-      title: title.trim() || `Training ${teamId} (${date})`,
+      title: cleanTitle,
       date,
-      durationMin: totalDuration,
-      themeIds: selectedThemes,
+      durationMin: Math.max(15, totalMinutes),
+      themeIds: selectedThemeIds,
       blocks,
-      attachment,
-    });
-    setTitle("");
-    setAttachment(undefined);
+    };
+    onCreateTraining(payload);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 3000);
+    if (alsoPrint) {
+      printVisualTrainingSheet(payload, coachName);
+    }
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
-      {/* Linker kolom: Builder */}
-      <form
-        onSubmit={handleSave}
-        className="xl:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 shadow-sm"
-      >
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-bold">Nieuwe training samenstellen</h2>
-            <p className="text-xs text-slate-500">Kies officiële VV/RBFA-thema&apos;s, bouw blokken of upload je eigen fiche.</p>
-          </div>
-          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-            {totalDuration} min
-          </span>
+    <div className="space-y-6">
+      {/* Sub-navigatie: Bouwen vs. Overzicht */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setView("create")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition ${
+              view === "create"
+                ? "bg-[#0F172A] text-white"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Nieuwe training samenstellen
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("library")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition ${
+              view === "library"
+                ? "bg-[#0F172A] text-white"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Opgeslagen trainingsfiches ({trainings.length})
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <input
-            type="text"
-            required
-            placeholder="Titel (bijv. Opbouw tegen hoge druk)"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="sm:col-span-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
-          />
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
-          />
-        </div>
-
-        {/* VV / RBFA Thema selector */}
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
-            Voetbal Vlaanderen / RBFA Thema&apos;s ({teamId})
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {categoryThemes.map((t) => {
-              const active = selectedThemes.includes(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => toggleTheme(t.id)}
-                  className={`p-3 rounded-xl border text-left transition ${
-                    active
-                      ? "bg-[#10B981]/10 border-[#10B981] text-slate-900 dark:text-white"
-                      : "border-slate-200 dark:border-slate-800 hover:border-slate-300"
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#0F172A] text-white dark:bg-slate-700">
-                      {t.phase}
-                    </span>
-                    <span className="text-xs font-semibold">{t.title}</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{t.description}</p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Trainingsblokken */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Trainingsopbouw
-            </span>
+        {view === "create" && (
+          <div className="flex flex-wrap items-center gap-2">
+            {savedNotice && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Training opgeslagen in bibliotheek
+              </span>
+            )}
             <button
               type="button"
               onClick={() =>
-                setBlocks((prev) => [
-                  ...prev,
+                printVisualTrainingSheet(
                   {
-                    id: `b-${Date.now()}`,
-                    part: "Kern 2",
-                    title: "Nieuwe oefenvorm",
-                    durationMin: 15,
-                    coachingPoints: "",
+                    teamId,
+                    title: title.trim() || `Training ${teamId}`,
+                    date,
+                    durationMin: totalMinutes,
+                    themeIds: selectedThemeIds,
+                    blocks,
                   },
-                ])
+                  coachName
+                )
               }
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#10B981] hover:underline"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
             >
-              <Plus className="w-3.5 h-3.5" /> Blok toevoegen
+              <Printer className="w-3.5 h-3.5" /> Voorbeeld / Print PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSaveSession(false)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition"
+            >
+              <Save className="w-3.5 h-3.5" /> Training opslaan
             </button>
           </div>
+        )}
+      </div>
 
-          {blocks.map((b, idx) => (
-            <div
-              key={b.id}
-              className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 space-y-2"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={b.part}
-                  onChange={(e) =>
-                    setBlocks((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, part: e.target.value as TrainingBlock["part"] } : item
-                      )
-                    )
-                  }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
-                >
-                  <option value="Opwarming">Opwarming</option>
-                  <option value="Kern 1">Kern 1</option>
-                  <option value="Kern 2">Kern 2</option>
-                  <option value="Wedstrijdvorm">Wedstrijdvorm</option>
-                </select>
+      {/* WEERGAVE 1: NIEUWE TRAINING SAMENSTELLEN */}
+      {view === "create" && (
+        <div className="space-y-6">
+          {/* Stap 1: Sessiegegevens + VV Thema's + Tijdsbalk */}
+          <div className="glass-card p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-6">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Titel van de training
+                </label>
                 <input
                   type="text"
-                  value={b.title}
-                  onChange={(e) =>
-                    setBlocks((prev) =>
-                      prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item))
-                    )
-                  }
-                  className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Bijv. Opbouw van achteruit & tegenpressing"
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950/50 text-sm font-medium"
                 />
-                <input
-                  type="number"
-                  min={5}
-                  max={60}
-                  value={b.durationMin}
-                  onChange={(e) =>
-                    setBlocks((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, durationMin: Number(e.target.value) } : item
-                      )
-                    )
-                  }
-                  className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-center font-semibold"
-                />
-                {blocks.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setBlocks((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1.5 text-slate-400 hover:text-rose-500"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
               </div>
-              <input
-                type="text"
-                placeholder="Coachingpunten..."
-                value={b.coachingPoints}
-                onChange={(e) =>
-                  setBlocks((prev) =>
-                    prev.map((item, i) =>
-                      i === idx ? { ...item, coachingPoints: e.target.value } : item
-                    )
-                  )
-                }
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-              />
+              <div className="md:col-span-3">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Datum
+                </label>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950/50 text-sm"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Totale duur
+                </label>
+                <div className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-sm font-bold flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                    <Clock className="w-4 h-4" /> {totalMinutes} min
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-500">
+                    {blocks.length} {blocks.length === 1 ? "oefening" : "oefeningen"}
+                  </span>
+                </div>
+              </div>
             </div>
-          ))}
-        </div>
 
-        {/* Upload eigen bestand */}
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-          <div className="flex items-center gap-2.5 text-xs">
-            <FileUp className="w-4 h-4 text-[#10B981]" />
-            <span>
-              {attachment ? (
-                <strong>Bijlage: {attachment.fileName}</strong>
-              ) : (
-                "Optioneel: upload eigen PDF / afbeelding / Word-fiche"
-              )}
-            </span>
+            {/* Proportionele tijdsbalk */}
+            <div className="space-y-1.5">
+              <div className="flex h-2.5 w-full rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 gap-0.5">
+                {blocks.map((blk, idx) => {
+                  const pct = totalMinutes > 0 ? (blk.durationMin / totalMinutes) * 100 : 100 / blocks.length;
+                  const style = getPartStyle(blk.part);
+                  return (
+                    <button
+                      key={blk.id}
+                      type="button"
+                      title={`${blk.part}: ${blk.title} (${blk.durationMin}m)`}
+                      onClick={() => setActiveBlockIdx(idx)}
+                      style={{ width: `${Math.max(8, pct)}%` }}
+                      className={`h-full transition-opacity ${style.bar} ${
+                        idx === safeIdx ? "opacity-100" : "opacity-55 hover:opacity-85"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Officiële VV / RBFA Thema's */}
+            <div>
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                Koppel Voetbal Vlaanderen / RBFA-thema&apos;s ({teamId})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {categoryThemes.map((th) => {
+                  const active = selectedThemeIds.includes(th.id);
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => toggleTheme(th.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                        active
+                          ? "bg-emerald-600 text-white border-emerald-600"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400"
+                      }`}
+                    >
+                      <span className="font-bold mr-1">[{th.phase}]</span>
+                      {th.title}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          <label className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-semibold cursor-pointer">
-            Bestand kiezen
-            <input type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" onChange={handleFileUpload} className="hidden" />
-          </label>
-        </div>
 
-        <button
-          type="submit"
-          className="w-full py-3 rounded-xl bg-[#10B981] hover:bg-emerald-500 text-[#0F172A] font-bold text-sm transition"
-        >
-          Training opslaan in bibliotheek
-        </button>
-      </form>
+          {/* Stap 2: Oefening-selector + Interactieve Editor */}
+          <div className="glass-card overflow-hidden">
+            {/* Oefening-tabs */}
+            <div className="p-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center gap-2">
+              {blocks.map((blk, idx) => {
+                const active = idx === safeIdx;
+                const style = getPartStyle(blk.part);
+                return (
+                  <button
+                    key={blk.id}
+                    type="button"
+                    onClick={() => setActiveBlockIdx(idx)}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                      active
+                        ? "bg-white dark:bg-slate-900 border-[#10B981] text-slate-900 dark:text-white shadow-sm"
+                        : "bg-transparent border-transparent text-slate-500 hover:bg-white/60 dark:hover:bg-slate-800/60"
+                    }`}
+                  >
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${style.badge}`}>
+                      {idx + 1}. {blk.part}
+                    </span>
+                    <span className="max-w-[140px] truncate">{blk.title}</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">{blk.durationMin}m</span>
+                  </button>
+                );
+              })}
 
-      {/* Rechter kolom: Bibliotheek + Exporteren */}
-      <div className="xl:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-sm">
-        <div>
-          <h2 className="text-lg font-bold">Opgeslagen trainingen ({trainings.length})</h2>
-          <p className="text-xs text-slate-500">Download een printklare fiche voor op het veld.</p>
-        </div>
-
-        <div className="space-y-3 max-h-[640px] overflow-y-auto pr-1">
-          {trainings.map((tr) => {
-            const themes = RBFA_THEMES.filter((t) => tr.themeIds.includes(t.id));
-            return (
-              <div
-                key={tr.id}
-                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5 hover:border-[#10B981]/60 transition"
+              <button
+                type="button"
+                onClick={handleAddBlock}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/30 transition"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-sm">{tr.title}</div>
-                    <div className="text-xs text-slate-500">
-                      {tr.date} · {tr.durationMin} min · {tr.blocks.length} blokken
+                <Plus className="w-3.5 h-3.5" /> Oefening toevoegen
+              </button>
+            </div>
+
+            {/* Editor body: Links tekenbord, Rechts oefening-details */}
+            {currentBlock && (
+              <div className="p-5 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                <div className="xl:col-span-7">
+                  <PitchDesigner
+                    value={currentBlock.diagram ?? createEmptyDiagram("half")}
+                    onChange={(nextDiagram: PitchDiagramData) =>
+                      updateBlock(safeIdx, { diagram: nextDiagram })
+                    }
+                  />
+                </div>
+
+                <div className="xl:col-span-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-sm">
+                      Oefening {safeIdx + 1} invullen
+                    </h3>
+                    {blocks.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBlock(safeIdx)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Verwijder oefening
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                        Trainingsdeel
+                      </label>
+                      <select
+                        value={currentBlock.part}
+                        onChange={(e) => updateBlock(safeIdx, { part: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                      >
+                        {PART_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                        Duur (minuten)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={5}
+                          max={90}
+                          value={currentBlock.durationMin}
+                          onChange={(e) =>
+                            updateBlock(safeIdx, {
+                              durationMin: Math.max(5, Number(e.target.value) || 5),
+                            })
+                          }
+                          className="w-20 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs font-bold text-center"
+                        />
+                        {[15, 20, 25].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => updateBlock(safeIdx, { durationMin: m })}
+                            className={`px-2 py-2 rounded-lg text-[11px] font-semibold border ${
+                              currentBlock.durationMin === m
+                                ? "bg-emerald-50 border-emerald-400 text-emerald-700"
+                                : "border-slate-200 dark:border-slate-700 text-slate-500"
+                            }`}
+                          >
+                            {m}m
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => exportTrainingSheet(tr, coachName)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A] text-white hover:bg-slate-800 text-xs font-semibold shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Export
-                  </button>
-                </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {themes.map((th) => (
-                    <span
-                      key={th.id}
-                      className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
-                    >
-                      [{th.phase}] {th.title}
-                    </span>
-                  ))}
-                </div>
-
-                {tr.attachment && (
-                  <div className="text-[11px] text-slate-500">
-                    Bijlage: <span className="font-medium">{tr.attachment.fileName}</span>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Naam van de oefening
+                    </label>
+                    <input
+                      type="text"
+                      value={currentBlock.title}
+                      onChange={(e) => updateBlock(safeIdx, { title: e.target.value })}
+                      placeholder="Bijv. Positiespel 4v4 + 2"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-sm font-medium"
+                    />
                   </div>
-                )}
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Veldafmeting &amp; aantallen
+                    </label>
+                    <input
+                      type="text"
+                      value={currentBlock.fieldSize ?? ""}
+                      onChange={(e) => updateBlock(safeIdx, { fieldSize: e.target.value })}
+                      placeholder="Bijv. 30m × 22m · 4v4 + 2 neutraal · 4 minidoeltjes"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Organisatie &amp; spelregels
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={
+                        currentBlock.organization ??
+                        currentBlock.description ??
+                        currentBlock.notes ??
+                        ""
+                      }
+                      onChange={(e) =>
+                        updateBlock(safeIdx, { organization: e.target.value })
+                      }
+                      placeholder="Korte uitleg hoe de oefening verloopt, puntentelling en doordraaien..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Coachingpunten (één punt per regel)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={currentBlock.coachingPoints ?? ""}
+                      onChange={(e) =>
+                        updateBlock(safeIdx, { coachingPoints: e.target.value })
+                      }
+                      placeholder={"Open aannemen naar voren\nScannen over schouder\nSnel omschakelen bij balverlies"}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs leading-relaxed"
+                    />
+                  </div>
+                </div>
               </div>
-            );
-          })}
+            )}
+          </div>
+
+          {/* Stap 3: Live Overzicht per Oefening (zoals een echte trainingsfiche) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-sm">
+                Live overzicht per oefening ({blocks.length} blokken · {totalMinutes} min)
+              </h2>
+              <span className="text-xs text-slate-500">
+                Klik op een kaart om die oefening te bewerken
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {blocks.map((blk, idx) => {
+                const style = getPartStyle(blk.part);
+                const points = (blk.coachingPoints ?? "")
+                  .split("\n")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const org = blk.organization || blk.description || blk.notes || "";
+
+                return (
+                  <div
+                    key={blk.id}
+                    onClick={() => setActiveBlockIdx(idx)}
+                    className={`glass-card p-4 cursor-pointer transition border ${
+                      idx === safeIdx
+                        ? "ring-2 ring-[#10B981]/50 border-[#10B981]"
+                        : "hover:border-slate-300 dark:hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${style.badge}`}
+                        >
+                          {idx + 1}. {blk.part}
+                        </span>
+                        <h3 className="font-bold text-sm truncate">{blk.title}</h3>
+                      </div>
+                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 shrink-0 tabular-nums">
+                        {blk.durationMin} min
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                      <div className="sm:col-span-6">
+                        <PitchPreview diagram={blk.diagram ?? createEmptyDiagram("half")} />
+                      </div>
+                      <div className="sm:col-span-6 space-y-2 text-xs">
+                        {blk.fieldSize && (
+                          <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
+                            <MapPin className="w-3 h-3 text-[#10B981]" />
+                            {blk.fieldSize}
+                          </div>
+                        )}
+                        {org && (
+                          <p className="text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                            {org}
+                          </p>
+                        )}
+                        {points.length > 0 && (
+                          <ul className="space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            {points.slice(0, 3).map((pt, pIdx) => (
+                              <li key={pIdx} className="flex items-start gap-1.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] mt-1.5 shrink-0" />
+                                <span>{pt}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* WEERGAVE 2: OPGESLAGEN TRAININGSFICHES */}
+      {view === "library" && (
+        <div className="space-y-4">
+          {trainings.length === 0 ? (
+            <div className="glass-card p-8 text-center text-sm text-slate-500">
+              Nog geen trainingen opgeslagen voor {teamId}.
+            </div>
+          ) : (
+            trainings.map((session) => {
+              const sessionThemes = RBFA_THEMES.filter((t) =>
+                session.themeIds.includes(t.id)
+              );
+              return (
+                <div key={session.id} className="glass-card p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-bold text-base">{session.title}</h3>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          {session.date}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                          {session.durationMin} min · {session.blocks.length} oefeningen
+                        </span>
+                      </div>
+                      {sessionThemes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2">
+                          {sessionThemes.map((th) => (
+                            <span
+                              key={th.id}
+                              className="px-2 py-0.5 rounded bg-emerald-50/70 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-semibold"
+                            >
+                              [{th.phase}] {th.title}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => printVisualTrainingSheet(session, coachName)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Print / PDF Fiche
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                    {session.blocks.map((blk, idx) => {
+                      const style = getPartStyle(blk.part);
+                      const org =
+                        blk.organization || blk.description || blk.notes || "";
+                      return (
+                        <div
+                          key={blk.id}
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${style.badge}`}
+                            >
+                              {idx + 1}. {blk.part}
+                            </span>
+                            <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                              {blk.durationMin}m
+                            </span>
+                          </div>
+                          <div className="font-semibold text-xs">{blk.title}</div>
+                          {blk.diagram && <PitchPreview diagram={blk.diagram} />}
+                          {blk.fieldSize && (
+                            <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                              {blk.fieldSize}
+                            </div>
+                          )}
+                          {org && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                              {org}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
     </div>
   );
 }
