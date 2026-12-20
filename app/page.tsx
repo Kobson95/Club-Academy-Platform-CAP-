@@ -15,6 +15,7 @@ import {
   Shield,
   ShieldCheck,
   Trophy,
+  Users,
   X,
 } from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
@@ -42,7 +43,14 @@ import {
   UserAccount,
 } from "@/lib/types";
 
-type AppSection = "dashboard" | "attendance" | "trainings" | "match" | "pop" | "medical";
+type AppSection =
+  | "dashboard"
+  | "squad"
+  | "attendance"
+  | "trainings"
+  | "match"
+  | "pop"
+  | "medical";
 type DbRole = "club_admin" | "tvjo" | "trainer" | "medical";
 
 interface SessionContext {
@@ -421,6 +429,13 @@ export default function HomePage() {
     badgeTone?: "neutral" | "danger";
   }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    {
+      id: "squad",
+      label: "Selectie & Spelers",
+      icon: Users,
+      badge: scopedPlayers.length,
+      badgeTone: "neutral",
+    },
     { id: "attendance", label: "Aanwezigheid & RPE", icon: Calendar },
     {
       id: "trainings",
@@ -502,7 +517,7 @@ export default function HomePage() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectSection(item.id)}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition text-left ${
+                className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition text-left ${
                   active
                     ? "font-bold bg-[#10B981]/15 text-white border-l-2 border-l-[#10B981]"
                     : "font-semibold text-slate-400 hover:bg-slate-800/50 hover:text-white border-l-2 border-l-transparent"
