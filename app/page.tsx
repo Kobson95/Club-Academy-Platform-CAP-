@@ -35,6 +35,7 @@ import {
   deleteMatchInDb,
   deletePlayerInDb,
   deleteTrainingInDb,
+  getTrainingAttachmentSignedUrl,
   loadAcademyData,
   logMatchInDb,
   parseAgeGroup,
@@ -366,7 +367,7 @@ export default function HomePage() {
   }, [scopedPlayers]);
 
   const runDbMutation = useCallback(
-    async (action: () => Promise<void>) => {
+    async (action: () => Promise<void>, rethrow = false) => {
       if (!sessionCtx) return;
       setSyncStatus("saving");
       setDbError(null);
@@ -378,6 +379,7 @@ export default function HomePage() {
         setDbError(msg);
         setSyncStatus("error");
         await refreshClubData(sessionCtx.clubId);
+        if (rethrow) throw err;
       }
     },
     [refreshClubData, sessionCtx]
@@ -431,7 +433,7 @@ export default function HomePage() {
     void runDbMutation(() => deletePlayerInDb(supabase, sessionCtx.clubId, playerId));
   };
 
-  const handleCreateTraining = (input: {
+  const handleCreateTraining = async (input: {
     teamId: AgeGroup;
     title: string;
     date: string;
@@ -439,34 +441,69 @@ export default function HomePage() {
     themeIds: string[];
     blocks: TrainingBlock[];
     attachment?: TrainingAttachment;
+    attachmentFile?: File | null;
   }) => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !sessionCtx || !state) return;
-    void runDbMutation(() =>
-      createTrainingInDb(
-        supabase,
-        sessionCtx.clubId,
-        sessionCtx.user.id,
-        teamMapping,
-        themeMapping,
-        state.players,
-        input
-      )
+    if (!supabase || !sessionCtx || !state) {
+      throw new Error("Geen actieve Supabase-sessie gevonden. Vernieuw de pagina.");
+    }
+    await runDbMutation(
+      () =>
+        createTrainingInDb(
+          supabase,
+          sessionCtx.clubId,
+          sessionCtx.user.id,
+          teamMapping,
+          themeMapping,
+          state.players,
+          input
+        ),
+      true
     );
   };
 
-  const handleUpdateTraining = (updated: TrainingUpdatePayload) => {
+  const handleUpdateTraining = async (updated: TrainingUpdatePayload) => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !sessionCtx) return;
-    void runDbMutation(() =>
-      updateTrainingInDb(supabase, sessionCtx.clubId, teamMapping, themeMapping, updated)
+    if (!supabase || !sessionCtx) {
+      throw new Error("Geen actieve Supabase-sessie gevonden. Vernieuw de pagina.");
+    }
+    await runDbMutation(
+      () =>
+        updateTrainingInDb(supabase, sessionCtx.clubId, teamMapping, themeMapping, updated),
+      true
     );
   };
 
-  const handleDeleteTraining = (trainingId: string) => {
+  const handleDeleteTraining = async (trainingId: string) => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !sessionCtx) return;
-    void runDbMutation(() => deleteTrainingInDb(supabase, sessionCtx.clubId, trainingId));
+    if (!supabase || !sessionCtx) {
+      throw new Error("Geen actieve Supabase-sessie gevonden. Vernieuw de pagina.");
+    }
+    await runDbMutation(
+      () => deleteTrainingInDb(supabase, sessionCtx.clubId, trainingId),
+      true
+    );
+  };
+
+  const handleOpenTrainingAttachment = async (storagePath: string) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      throw new Error("Supabase-configuratie ontbreekt.");
+    }
+    // Tabblad synchroon openen zodat Safari/Chrome popup-blockers niet ingrijpen
+    const win = window.open("", "_blank");
+    try {
+      const signedUrl = await getTrainingAttachmentSignedUrl(supabase, storagePath, 300);
+      if (win) {
+        win.location.href = signedUrl;
+        win.opener = null;
+      } else {
+        window.location.assign(signedUrl);
+      }
+    } catch (err) {
+      win?.close();
+      throw err;
+    }
   };
 
   const handleLogMatch = (
@@ -882,6 +919,7 @@ export default function HomePage() {
             onCreateTraining={handleCreateTraining}
             onUpdateTraining={handleUpdateTraining}
             onDeleteTraining={handleDeleteTraining}
+            onOpenAttachment={handleOpenTrainingAttachment}
             onSavePlayer={handleSavePlayer}
             onDeletePlayer={handleDeletePlayer}
             onLogMatch={handleLogMatch}
