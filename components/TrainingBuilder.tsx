@@ -460,17 +460,18 @@ export function TrainingBuilder({
     attachment: TrainingAttachment,
     keyId: string
   ) => {
-    if (!attachment.dataUrl) {
+    const targetUrl = attachment.dataUrl;
+    if (!targetUrl) {
       setErrorNotice("Er is geen bestand gekoppeld aan deze bijlagenaam.");
       return;
     }
 
     if (
-      attachment.dataUrl.startsWith("data:") ||
-      attachment.dataUrl.startsWith("http://") ||
-      attachment.dataUrl.startsWith("https://")
+      targetUrl.startsWith("data:") ||
+      targetUrl.startsWith("http://") ||
+      targetUrl.startsWith("https://")
     ) {
-      window.open(attachment.dataUrl, "_blank", "noopener,noreferrer");
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
       return;
     }
 
@@ -482,7 +483,7 @@ export function TrainingBuilder({
     setOpeningAttachmentKey(keyId);
     setErrorNotice(null);
     try {
-      await onOpenAttachment(attachment.dataUrl, attachment.name);
+      await onOpenAttachment(targetUrl, attachment.name || "bijlage");
     } catch (err) {
       setErrorNotice(
         err instanceof Error ? err.message : "Bijlage openen mislukt."
@@ -872,7 +873,7 @@ export function TrainingBuilder({
                     ) : savedAttachment && !removeExistingAttachment ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-slate-900 dark:text-white truncate">
-                          {savedAttachment.name}
+                          {savedAttachment.name || "Bijlage"}
                         </span>
                         <span className="text-[11px] text-slate-500">
                           Opgeslagen bijlage
@@ -880,7 +881,7 @@ export function TrainingBuilder({
                       </div>
                     ) : savedAttachment && removeExistingAttachment ? (
                       <span className="text-amber-700 dark:text-amber-400 font-medium">
-                        Bijlage &ldquo;{savedAttachment.name}&rdquo; wordt verwijderd zodra je opslaat.
+                        Bijlage &ldquo;{savedAttachment.name || "Bijlage"}&rdquo; wordt verwijderd zodra je opslaat.
                       </span>
                     ) : (
                       <span className="text-slate-600 dark:text-slate-400">
@@ -1288,6 +1289,7 @@ export function TrainingBuilder({
               );
               const confirming = confirmDeleteId === session.id;
               const isOpening = openingAttachmentKey === session.id;
+              const sessionAttachment = session.attachment;
 
               return (
                 <div key={session.id} className="glass-card p-5 space-y-4">
@@ -1314,13 +1316,13 @@ export function TrainingBuilder({
                           ))}
                         </div>
                       )}
-                      {session.attachment && (
+                      {sessionAttachment && (
                         <div>
                           <button
                             type="button"
-                            disabled={isOpening || !session.attachment.dataUrl}
+                            disabled={isOpening || !sessionAttachment.dataUrl}
                             onClick={() =>
-                              handleOpenAttachmentClick(session.attachment!, session.id)
+                              handleOpenAttachmentClick(sessionAttachment, session.id)
                             }
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-emerald-400 transition disabled:opacity-50"
                           >
@@ -1329,8 +1331,8 @@ export function TrainingBuilder({
                             ) : (
                               <FileText className="w-3.5 h-3.5 text-emerald-600" />
                             )}
-                            <span>{session.attachment.name}</span>
-                            {session.attachment.dataUrl && (
+                            <span>{sessionAttachment.name || "Bijlage"}</span>
+                            {sessionAttachment.dataUrl && (
                               <ExternalLink className="w-3 h-3 text-slate-400" />
                             )}
                           </button>
