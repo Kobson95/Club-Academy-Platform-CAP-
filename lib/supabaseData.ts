@@ -18,7 +18,6 @@ import type {
 // Komt overeen met Postgres CHECK-constraint players_availability_status_check:
 // ('available', 'modified', 'unavailable')
 const AVAILABILITY_FIT = "available" as const;
-const AVAILABILITY_MODIFIED = "modified" as const;
 const AVAILABILITY_INJURED = "unavailable" as const;
 
 export const TRAINING_ATTACHMENTS_BUCKET = "training-attachments";
@@ -298,14 +297,6 @@ function normalizeAvailabilityStatus(
   if (lower === "modified") return "modified";
   if (lower === "unavailable" || lower === "injured") return "unavailable";
   return "available";
-}
-
-function phaseToAvailabilityStatus(
-  phase: MedicalPhase
-): "available" | "modified" | "unavailable" {
-  if (phase === "cleared") return AVAILABILITY_FIT;
-  if (phase === "rtp") return AVAILABILITY_MODIFIED;
-  return AVAILABILITY_INJURED;
 }
 
 function isUuid(value: string): boolean {
@@ -919,6 +910,8 @@ export async function saveMedicalCaseInDb(
   const cleanGuidance = input.coachGuidance?.trim() || null;
   const nowIso = new Date().toISOString();
 
+  let savedCaseId: string;
+
   if (input.id) {
     const { data, error } = await supabase
       .from("medical_cases")
@@ -941,6 +934,7 @@ export async function saveMedicalCaseInDb(
         `Medisch dossier bijwerken mislukt: ${error?.message ?? "geen schrijfrechten op dit dossier"}`
       );
     }
+    savedCaseId = String(data.id);
   } else {
     const { data, error } = await supabase
       .from("medical_cases")
@@ -963,37 +957,24 @@ export async function saveMedicalCaseInDb(
         `Medisch dossier aanmaken mislukt: ${error?.message ?? "geen schrijfrechten"}`
       );
     }
+    savedCaseId = String(data.id);
   }
 
   if (!input.syncAvailability) {
     return { availabilitySynced: false };
   }
 
-  // GDPR: schrijf UITSLUITEND coach_guidance (nooit diagnosis_private!) naar players
-  const nextStatus = phaseToAvailabilityStatus(input.phase);
-  const nextSafeNote =
-    input.phase === "cleared"
-      ? null
-      : cleanGuidance ||
-        (input.phase === "rtp"
-          ? "Aangepaste belasting (RTP-opvolging)"
-          : "Niet beschikbaar (medische opvolging)");
+  // GDPR + laagste rechten: sync via SECURITY DEFINER RPC zodat rol 'medical'
+  // geen brede UPDATE-rechten op public.players nodig heeft en uitsluitend
+  // availability_status + coach_guidance (nooit diagnosis_private) wijzigt.
+  const { error: syncErr } = await supabase.rpc("sync_medical_case_availability", {
+    target_case_id: savedCaseId,
+  });
 
-  const { data: updatedPlayers, error: playerErr } = await supabase
-    .from("players")
-    .update({
-      availability_status: nextStatus,
-      availability_note: nextSafeNote,
-    })
-    .eq("id", input.playerId)
-    .eq("club_id", clubId)
-    .select("id");
-
-  if (playerErr || !updatedPlayers || updatedPlayers.length === 0) {
+  if (syncErr) {
     return {
       availabilitySynced: false,
-      warning:
-        "Het medisch dossier is opgeslagen, maar de beschikbaarheidsstatus op de spelerskaart kon niet automatisch worden bijgewerkt (controleer eventueel de rechten van je account).",
+      warning: `Het medisch dossier is opgeslagen, maar de beschikbaarheidsstatus op de spelerskaart kon niet automatisch worden bijgewerkt (${syncErr.message}).`,
     };
   }
 
