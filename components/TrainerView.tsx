@@ -283,7 +283,7 @@ export function TrainerView({
   }, [players]);
 
   const promotionCount = useMemo(
-    () => players.filter((p) => p.promotionReady).length,
+    () => players.filter((p) => Boolean(p.promotionReady)).length,
     [players]
   );
 
@@ -297,7 +297,7 @@ export function TrainerView({
         if (!matchName && !matchNum) return false;
       }
       if (squadFilter === "injury") return isPlayerInjured(p);
-      if (squadFilter === "promotion") return p.promotionReady;
+      if (squadFilter === "promotion") return Boolean(p.promotionReady);
       if (
         squadFilter === "GK" ||
         squadFilter === "DEF" ||
@@ -397,7 +397,7 @@ export function TrainerView({
     setPPosition(player.position);
     setPMinutes(player.minutesPlayedSeason);
     setPInjuryNote(player.injuryNote ?? "");
-    setPPromotionReady(player.promotionReady);
+    setPPromotionReady(Boolean(player.promotionReady));
     setConfirmDeletePlayer(false);
     setPlayerModalOpen(true);
   };
@@ -448,7 +448,7 @@ export function TrainerView({
       position: found.position,
       minutesPlayedSeason: found.minutesPlayedSeason,
       injuryNote: quickInjuryNote.trim() || "Lichte blessure (RTP-opvolging)",
-      promotionReady: found.promotionReady,
+      promotionReady: Boolean(found.promotionReady),
     });
     setQuickInjuryPlayerId("");
     setQuickInjuryNote("");
@@ -465,7 +465,7 @@ export function TrainerView({
       position: player.position,
       minutesPlayedSeason: player.minutesPlayedSeason,
       injuryNote: undefined,
-      promotionReady: player.promotionReady,
+      promotionReady: Boolean(player.promotionReady),
     });
     showToast(`${player.name} opnieuw fit gemeld`);
   };
