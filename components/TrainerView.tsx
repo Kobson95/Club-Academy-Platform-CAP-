@@ -40,6 +40,11 @@ import {
 } from "@/lib/rbfaThemes";
 import { getPlayerGrowthScore, getPlayerMinutesPercentage } from "@/lib/store";
 import {
+  isPlayerInTeam,
+  isPrimaryTeamForPlayer,
+  type TeamMapping,
+} from "@/lib/supabaseData";
+import {
   AcademyState,
   AgeGroup,
   AttendanceStatus,
@@ -104,10 +109,12 @@ export interface MatchUpdatePayload {
 
 interface Props {
   state: AcademyState;
+  teamMapping?: TeamMapping;
   lockedTeamId?: AgeGroup;
+  allowedTeamIds?: AgeGroup[];
   activeTab?: TrainerSection;
   onTabChange?: (tab: TrainerSection) => void;
-  /** Optionele koppeltabel uit public.team_players: teamUuid -> playerUuid[] */
+  /** Optionele fallback als teamMapping niet wordt meegegeven */
   teamPlayerIdsByTeam?: Record<string, string[]>;
   onAttendanceChange: (
     trainingId: string,
@@ -130,10 +137,10 @@ interface Props {
   onOpenAttachment?: (pathOrUrl: string, fileName: string) => void | Promise<void>;
   onSavePlayer?: (input: PlayerSavePayload) => void;
   onDeletePlayer?: (playerId: string) => void;
-  /** Optioneel: verwijdert enkel de koppeling uit public.team_players (veilig voor dubbelspelers) */
-  onRemovePlayerFromTeam?: (teamId: AgeGroup, playerId: string) => void;
-  /** Optioneel: koppelt een bestaande speler als extra kernspeler in public.team_players */
-  onAddExistingPlayerToTeam?: (teamId: AgeGroup, playerId: string) => void;
+  /** Koppelt een bestaande speler als extra kernspeler in public.team_players */
+  onLinkPlayerToTeam?: (teamId: AgeGroup, playerId: string) => void;
+  /** Verwijdert enkel de koppeling uit public.team_players (veilig voor dubbelspelers) */
+  onUnlinkPlayerFromTeam?: (teamId: AgeGroup, playerId: string) => void;
   onLogMatch: (
     teamId: AgeGroup,
     opponent: string,
@@ -148,7 +155,8 @@ interface Props {
   onDeleteMatch?: (matchId: string) => void;
   onAddEvaluation: (
     playerId: string,
-    evalInput: Omit<PlayerEvaluation, "id" | "date">
+    evalInput: Omit<PlayerEvaluation, "id" | "date">,
+    teamId?: AgeGroup
   ) => void;
 }
 
@@ -209,7 +217,9 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-function getPrimaryTeamId(player: Player): AgeGroup {
+function getPrimaryTeamId(player: Player, teamMapping?: TeamMapping): AgeGroup {
+  const mappedPrimary = teamMapping?.primaryTeamUuidByPlayerId?.[player.id];
+  if (mappedPrimary) return mappedPrimary;
   const ext = player as PlayerWithMultiTeam;
   return (ext.primaryTeamId ?? player.teamId) as AgeGroup;
 }
@@ -217,9 +227,13 @@ function getPrimaryTeamId(player: Player): AgeGroup {
 function isPlayerLinkedToTeam(
   player: Player,
   targetTeamId: string,
+  teamMapping?: TeamMapping,
   teamPlayerIdsByTeam?: Record<string, string[]>
 ): boolean {
   if (!targetTeamId) return false;
+  if (teamMapping && isPlayerInTeam(player, targetTeamId, teamMapping)) {
+    return true;
+  }
   if (player.teamId === targetTeamId) return true;
   const ext = player as PlayerWithMultiTeam;
   if (ext.primaryTeamId === targetTeamId) return true;
@@ -232,7 +246,9 @@ function isPlayerLinkedToTeam(
 
 export function TrainerView({
   state,
+  teamMapping,
   lockedTeamId,
+  allowedTeamIds,
   activeTab,
   onTabChange,
   teamPlayerIdsByTeam,
@@ -243,15 +259,15 @@ export function TrainerView({
   onOpenAttachment,
   onSavePlayer,
   onDeletePlayer,
-  onRemovePlayerFromTeam,
-  onAddExistingPlayerToTeam,
+  onLinkPlayerToTeam,
+  onUnlinkPlayerFromTeam,
   onLogMatch,
   onUpdateMatch,
   onDeleteMatch,
   onAddEvaluation,
 }: Props) {
   const [teamId, setTeamId] = useState<AgeGroup>(
-    () => lockedTeamId ?? state.teams[0]?.id ?? ""
+    () => lockedTeamId ?? allowedTeamIds?.[0] ?? state.teams[0]?.id ?? ""
   );
   const [localTab, setLocalTab] = useState<TrainerSection>("attendance");
   const [editSessionId, setEditSessionId] = useState<string | null>(null);
@@ -275,9 +291,26 @@ export function TrainerView({
     setTimeout(() => setToastMsg(null), 3000);
   };
 
+  const availableTeams = useMemo(() => {
+    if (lockedTeamId) {
+      return state.teams.filter((t) => t.id === lockedTeamId);
+    }
+    if (allowedTeamIds && allowedTeamIds.length > 0) {
+      const allowedSet = new Set(allowedTeamIds);
+      return state.teams.filter((t) => allowedSet.has(t.id));
+    }
+    return state.teams;
+  }, [state.teams, lockedTeamId, allowedTeamIds]);
+
+  const effectiveTeamPlayerIdsByTeam =
+    teamPlayerIdsByTeam ?? teamMapping?.playerIdsByTeamUuid;
+
   const team =
-    (lockedTeamId ? state.teams.find((t) => t.id === lockedTeamId) : undefined) ??
-    state.teams.find((t) => t.id === teamId) ??
+    (lockedTeamId
+      ? availableTeams.find((t) => t.id === lockedTeamId)
+      : undefined) ??
+    availableTeams.find((t) => t.id === teamId) ??
+    availableTeams[0] ??
     state.teams[0];
   const activeTeamId = team?.id ?? "";
   const activeTeamName = team?.name ?? "Ploeg";
@@ -285,23 +318,40 @@ export function TrainerView({
   const players = useMemo(
     () =>
       state.players.filter((p) =>
-        isPlayerLinkedToTeam(p, activeTeamId, teamPlayerIdsByTeam)
+        isPlayerLinkedToTeam(
+          p,
+          activeTeamId,
+          teamMapping,
+          effectiveTeamPlayerIdsByTeam
+        )
       ),
-    [state.players, activeTeamId, teamPlayerIdsByTeam]
+    [state.players, activeTeamId, teamMapping, effectiveTeamPlayerIdsByTeam]
   );
 
   const linkablePlayers = useMemo(
     () =>
       state.players
-        .filter((p) => !isPlayerLinkedToTeam(p, activeTeamId, teamPlayerIdsByTeam))
+        .filter(
+          (p) =>
+            !isPlayerLinkedToTeam(
+              p,
+              activeTeamId,
+              teamMapping,
+              effectiveTeamPlayerIdsByTeam
+            )
+        )
         .sort((a, b) => a.name.localeCompare(b.name, "nl", { sensitivity: "base" })),
-    [state.players, activeTeamId, teamPlayerIdsByTeam]
+    [state.players, activeTeamId, teamMapping, effectiveTeamPlayerIdsByTeam]
   );
 
   const getPrimaryTeamName = (player: Player): string | undefined => {
-    const primaryId = getPrimaryTeamId(player);
+    const primaryId = getPrimaryTeamId(player, teamMapping);
     if (primaryId === activeTeamId) return undefined;
-    return state.teams.find((t) => t.id === primaryId)?.name ?? "andere ploeg";
+    return (
+      teamMapping?.teamNameByUuid[primaryId] ??
+      state.teams.find((t) => t.id === primaryId)?.name ??
+      "andere ploeg"
+    );
   };
 
   const teamTrainings = useMemo(
@@ -466,7 +516,10 @@ export function TrainerView({
     [editingPlayerId, state.players]
   );
   const isEditingDualPlayer = Boolean(
-    editingPlayer && getPrimaryTeamId(editingPlayer) !== activeTeamId
+    editingPlayer &&
+      (teamMapping
+        ? !isPrimaryTeamForPlayer(editingPlayer, activeTeamId, teamMapping)
+        : getPrimaryTeamId(editingPlayer) !== activeTeamId)
   );
   const editingPrimaryTeamName = editingPlayer
     ? getPrimaryTeamName(editingPlayer) ?? activeTeamName
@@ -505,10 +558,10 @@ export function TrainerView({
   const handlePlayerFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSavePlayer || !pName.trim() || !activeTeamId) return;
-    // Trigger-veilig: bij bewerken altijd de originele hoofdploeg bewaren
+    // savePlayerInDb laat team_id bij UPDATE bewust weg zodat de hoofdploeg + trigger intact blijven
     onSavePlayer({
       id: editingPlayerId ?? undefined,
-      teamId: editingPlayer ? getPrimaryTeamId(editingPlayer) : activeTeamId,
+      teamId: activeTeamId,
       name: pName.trim(),
       jerseyNumber: Math.max(0, Math.min(99, Number(pJersey) || 0)),
       position: pPosition,
@@ -535,22 +588,22 @@ export function TrainerView({
   const handleConfirmUnlinkPlayer = () => {
     if (
       !editingPlayerId ||
-      !onRemovePlayerFromTeam ||
+      !onUnlinkPlayerFromTeam ||
       !activeTeamId ||
       !isEditingDualPlayer
     ) {
       return;
     }
-    onRemovePlayerFromTeam(activeTeamId, editingPlayerId);
+    onUnlinkPlayerFromTeam(activeTeamId, editingPlayerId);
     setPlayerModalOpen(false);
     setConfirmUnlinkPlayer(false);
     showToast(`Speler losgekoppeld van ${activeTeamName}`);
   };
 
   const handleLinkExistingPlayer = () => {
-    if (!onAddExistingPlayerToTeam || !activeTeamId || !linkPlayerId) return;
+    if (!onLinkPlayerToTeam || !activeTeamId || !linkPlayerId) return;
     const found = state.players.find((p) => p.id === linkPlayerId);
-    onAddExistingPlayerToTeam(activeTeamId, linkPlayerId);
+    onLinkPlayerToTeam(activeTeamId, linkPlayerId);
     setLinkPlayerId("");
     showToast(
       found
@@ -565,12 +618,12 @@ export function TrainerView({
 
   const handleQuickAddInjury = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSavePlayer || !quickInjuryPlayerId) return;
+    if (!onSavePlayer || !quickInjuryPlayerId || !activeTeamId) return;
     const found = players.find((p) => p.id === quickInjuryPlayerId);
     if (!found) return;
     onSavePlayer({
       id: found.id,
-      teamId: getPrimaryTeamId(found),
+      teamId: activeTeamId,
       name: found.name,
       jerseyNumber: found.jerseyNumber,
       position: found.position,
@@ -584,10 +637,10 @@ export function TrainerView({
   };
 
   const handleMarkRecovered = (player: Player) => {
-    if (!onSavePlayer) return;
+    if (!onSavePlayer || !activeTeamId) return;
     onSavePlayer({
       id: player.id,
-      teamId: getPrimaryTeamId(player),
+      teamId: activeTeamId,
       name: player.name,
       jerseyNumber: player.jerseyNumber,
       position: player.position,
@@ -683,7 +736,12 @@ export function TrainerView({
     setQuickInjuryPlayerId("");
     setQuickInjuryNote("");
     const nextPlayers = state.players.filter((p) =>
-      isPlayerLinkedToTeam(p, nextTeam, teamPlayerIdsByTeam)
+      isPlayerLinkedToTeam(
+        p,
+        nextTeam,
+        teamMapping,
+        effectiveTeamPlayerIdsByTeam
+      )
     );
     setStarterIds(nextPlayers.slice(0, 11).map((p) => p.id));
     setGoalScorerId("");
@@ -802,15 +860,15 @@ export function TrainerView({
 
         <div className="flex flex-wrap items-center gap-2">
           {!lockedTeamId &&
-            state.teams.length > 1 &&
-            (state.teams.length > 5 ? (
+            availableTeams.length > 1 &&
+            (availableTeams.length > 5 ? (
               <select
                 aria-label="Selecteer ploeg"
                 value={team.id}
                 onChange={(e) => handleTeamSwitch(e.target.value)}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold shadow-sm"
               >
-                {state.teams.map((t) => (
+                {availableTeams.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
                   </option>
@@ -818,7 +876,7 @@ export function TrainerView({
               </select>
             ) : (
               <div className="inline-flex flex-wrap rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-0.5 shadow-sm">
-                {state.teams.map((t) => (
+                {availableTeams.map((t) => (
                   <button
                     key={t.id}
                     type="button"
@@ -1112,7 +1170,7 @@ export function TrainerView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {onAddExistingPlayerToTeam && linkablePlayers.length > 0 && (
+                {onLinkPlayerToTeam && linkablePlayers.length > 0 && (
                   <div className="flex items-center gap-1.5">
                     <select
                       aria-label="Koppel bestaande speler"
@@ -2190,14 +2248,18 @@ export function TrainerView({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                onAddEvaluation(activePlayer.id, {
-                  technical: tech,
-                  tactical: tac,
-                  physical: phy,
-                  mental: men,
-                  focusPoint: focusPoint.trim() || "Algemene ontwikkeling",
-                  notes: evalNotes.trim() || undefined,
-                });
+                onAddEvaluation(
+                  activePlayer.id,
+                  {
+                    technical: tech,
+                    tactical: tac,
+                    physical: phy,
+                    mental: men,
+                    focusPoint: focusPoint.trim() || "Algemene ontwikkeling",
+                    notes: evalNotes.trim() || undefined,
+                  },
+                  team.id
+                );
                 setEvalNotes("");
                 setEvalSavedMsg(true);
                 setTimeout(() => setEvalSavedMsg(false), 3000);
@@ -2566,7 +2628,7 @@ export function TrainerView({
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 {editingPlayerId && isEditingDualPlayer ? (
-                  onRemovePlayerFromTeam ? (
+                  onUnlinkPlayerFromTeam ? (
                     confirmUnlinkPlayer ? (
                       <div className="flex items-center gap-1.5">
                         <button
