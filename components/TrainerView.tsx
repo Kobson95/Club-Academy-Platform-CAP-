@@ -32,7 +32,11 @@ import {
   TrainingBuilder,
   TrainingUpdatePayload,
 } from "./TrainingBuilder";
-import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
+import {
+  getThemesForCategory,
+  RBFA_THEMES,
+  resolveThemeCategory,
+} from "@/lib/rbfaThemes";
 import { getPlayerGrowthScore, getPlayerMinutesPercentage } from "@/lib/store";
 import {
   AcademyState,
@@ -163,6 +167,14 @@ function getLatestEvalAverage(player: Player): string {
   ).toFixed(1);
 }
 
+function formatJersey(jerseyNumber: number): string {
+  return jerseyNumber > 0 ? `#${jerseyNumber}` : "—";
+}
+
+function formatJerseyPrefix(jerseyNumber: number): string {
+  return jerseyNumber > 0 ? `#${jerseyNumber} ` : "";
+}
+
 export function TrainerView({
   state,
   lockedTeamId,
@@ -180,7 +192,9 @@ export function TrainerView({
   onDeleteMatch,
   onAddEvaluation,
 }: Props) {
-  const [teamId, setTeamId] = useState<AgeGroup>(lockedTeamId ?? "U15");
+  const [teamId, setTeamId] = useState<AgeGroup>(
+    () => lockedTeamId ?? state.teams[0]?.id ?? ""
+  );
   const [localTab, setLocalTab] = useState<TrainerSection>("attendance");
   const [editSessionId, setEditSessionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -202,21 +216,27 @@ export function TrainerView({
     setTimeout(() => setToastMsg(null), 3000);
   };
 
-  const team = state.teams.find((t) => t.id === teamId) ?? state.teams[0];
+  const team =
+    (lockedTeamId ? state.teams.find((t) => t.id === lockedTeamId) : undefined) ??
+    state.teams.find((t) => t.id === teamId) ??
+    state.teams[0];
+  const activeTeamId = team?.id ?? "";
+  const activeTeamName = team?.name ?? "Ploeg";
+
   const players = useMemo(
-    () => state.players.filter((p) => p.teamId === team.id),
-    [state.players, team.id]
+    () => state.players.filter((p) => p.teamId === activeTeamId),
+    [state.players, activeTeamId]
   );
   const teamTrainings = useMemo(
-    () => state.trainings.filter((t) => t.teamId === team.id),
-    [state.trainings, team.id]
+    () => state.trainings.filter((t) => t.teamId === activeTeamId),
+    [state.trainings, activeTeamId]
   );
   const teamMatches = useMemo(
     () =>
       state.matches
-        .filter((m) => m.teamId === team.id)
+        .filter((m) => m.teamId === activeTeamId)
         .sort((a, b) => b.date.localeCompare(a.date)),
-    [state.matches, team.id]
+    [state.matches, activeTeamId]
   );
   const activeTraining = teamTrainings[0];
 
@@ -272,7 +292,8 @@ export function TrainerView({
     const list = players.filter((p) => {
       if (q) {
         const matchName = p.name.toLowerCase().includes(q);
-        const matchNum = String(p.jerseyNumber).includes(q);
+        const matchNum =
+          p.jerseyNumber > 0 ? String(p.jerseyNumber).includes(q) : false;
         if (!matchName && !matchNum) return false;
       }
       if (squadFilter === "injury") return isPlayerInjured(p);
@@ -303,9 +324,14 @@ export function TrainerView({
     });
   }, [players, squadSearch, squadFilter, squadSort, activeTraining, state]);
 
+  const resolvedThemeCategory = useMemo(
+    () =>
+      resolveThemeCategory(team?.themeCategory ?? team?.ageGroup ?? team?.name),
+    [team?.themeCategory, team?.ageGroup, team?.name]
+  );
   const categoryThemes = useMemo(
-    () => getThemesForCategory(team.id),
-    [team.id]
+    () => getThemesForCategory(resolvedThemeCategory),
+    [resolvedThemeCategory]
   );
   const coveredThemeIds = useMemo(
     () => new Set(teamTrainings.flatMap((t) => t.themeIds)),
@@ -378,12 +404,12 @@ export function TrainerView({
 
   const handlePlayerFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSavePlayer || !pName.trim()) return;
+    if (!onSavePlayer || !pName.trim() || !activeTeamId) return;
     onSavePlayer({
       id: editingPlayerId ?? undefined,
-      teamId: team.id,
+      teamId: activeTeamId,
       name: pName.trim(),
-      jerseyNumber: Math.max(1, Math.min(99, Number(pJersey) || 1)),
+      jerseyNumber: Math.max(0, Math.min(99, Number(pJersey) || 0)),
       position: pPosition,
       minutesPlayedSeason: Math.max(0, Number(pMinutes) || 0),
       injuryNote: pInjuryNote.trim() || undefined,
@@ -393,7 +419,7 @@ export function TrainerView({
     showToast(
       editingPlayerId
         ? "Spelersgegevens bijgewerkt"
-        : `${pName.trim()} toegevoegd aan ${team.id}`
+        : `${pName.trim()} toegevoegd aan ${activeTeamName}`
     );
   };
 
@@ -594,6 +620,14 @@ export function TrainerView({
     return state.players.find((p) => p.id === playerId)?.name ?? "";
   };
 
+  if (!team) {
+    return (
+      <div className="glass-card p-6 text-xs text-slate-500">
+        Geen ploeg beschikbaar voor dit overzicht.
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -627,23 +661,38 @@ export function TrainerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!lockedTeamId && (
-            <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-0.5 shadow-sm">
-              {(["U13", "U15", "U17"] as AgeGroup[]).map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => handleTeamSwitch(g)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition ${
-                    team.id === g
-                      ? "bg-[#0F172A] dark:bg-emerald-600 text-white"
-                      : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
+          {!lockedTeamId && state.teams.length > 1 && (
+            state.teams.length > 5 ? (
+              <select
+                aria-label="Selecteer ploeg"
+                value={team.id}
+                onChange={(e) => handleTeamSwitch(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold shadow-sm"
+              >
+                {state.teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="inline-flex flex-wrap rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-0.5 shadow-sm">
+                {state.teams.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => handleTeamSwitch(t.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-bold transition ${
+                      team.id === t.id
+                        ? "bg-[#0F172A] dark:bg-emerald-600 text-white"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {t.name}
+                  </button>
+                ))}
+              </div>
+            )
           )}
 
           {onSavePlayer &&
@@ -672,7 +721,7 @@ export function TrainerView({
               <button
                 type="button"
                 onClick={() =>
-                  printVisualTrainingSheet(activeTraining, team.coachName)
+                  printVisualTrainingSheet(activeTraining, team.coachName, team.name)
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
               >
@@ -757,7 +806,7 @@ export function TrainerView({
               {themeCoveragePct}%
             </div>
             <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
-              {coveredCount}/{categoryThemes.length} officiële thema&apos;s gedekt
+              {coveredCount}/{categoryThemes.length} thema&apos;s ({resolvedThemeCategory})
             </div>
           </div>
         </div>
@@ -827,7 +876,7 @@ export function TrainerView({
           </div>
 
           <div className="glass-card p-5 space-y-3">
-            <h2 className="font-bold text-sm">Sterkste groeiers ({team.id})</h2>
+            <h2 className="font-bold text-sm">Sterkste groeiers ({team.name})</h2>
             <div className="space-y-2.5">
               {topGrowthPlayers.map(({ player, growth }) => (
                 <div
@@ -1027,7 +1076,7 @@ export function TrainerView({
                         }`}
                       >
                         <td className="py-2.5 px-2.5 font-mono text-xs font-bold text-slate-500 whitespace-nowrap">
-                          #{p.jerseyNumber}
+                          {formatJersey(p.jerseyNumber)}
                         </td>
 
                         <td className="py-2.5 px-2.5">
@@ -1355,7 +1404,8 @@ export function TrainerView({
                                 {p.name}
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono">
-                                #{p.jerseyNumber} · {team.id}
+                                {p.jerseyNumber > 0 ? `#${p.jerseyNumber} · ` : ""}
+                                {team.name}
                                 {p.promotionReady ? " · ★ Doorstroom" : ""}
                               </div>
                             </div>
@@ -1539,7 +1589,7 @@ export function TrainerView({
             <div className="p-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
               <div className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                <span>Wijzigingen worden direct lokaal opgeslagen</span>
+                <span>Wijzigingen worden direct opgeslagen in Supabase</span>
               </div>
               <button
                 type="button"
@@ -1557,6 +1607,8 @@ export function TrainerView({
       {tab === "trainings" && (
         <TrainingBuilder
           teamId={team.id}
+          teamName={team.name}
+          themeCategory={resolvedThemeCategory}
           coachName={team.coachName}
           trainings={teamTrainings}
           editSessionId={editSessionId}
@@ -1650,7 +1702,9 @@ export function TrainerView({
                           : "border-slate-200 dark:border-slate-800 text-slate-500"
                       }`}
                     >
-                      <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
+                      {p.jerseyNumber > 0 && (
+                        <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
+                      )}
                       {p.name}
                     </button>
                   );
@@ -1884,8 +1938,8 @@ export function TrainerView({
                               <div className="flex flex-wrap items-center gap-2 text-sm">
                                 <span className="font-bold text-slate-900 dark:text-white">
                                   {m.isHome
-                                    ? `${team.id} – ${m.opponent}`
-                                    : `${m.opponent} – ${team.id}`}
+                                    ? `${team.name} – ${m.opponent}`
+                                    : `${m.opponent} – ${team.name}`}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-extrabold tabular-nums">
                                   {m.scoreFor} - {m.scoreAgainst}
@@ -1964,6 +2018,24 @@ export function TrainerView({
         </div>
       )}
 
+      {/* TAB: POP EVALUATIES — lege staat */}
+      {tab === "pop" && !activePlayer && (
+        <div className="glass-card p-8 text-center space-y-3">
+          <p className="text-sm text-slate-500">
+            Er zijn nog geen spelers in {team.name} om een POP-evaluatie op te maken.
+          </p>
+          {onSavePlayer && (
+            <button
+              type="button"
+              onClick={openCreatePlayerModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Eerste speler toevoegen
+            </button>
+          )}
+        </div>
+      )}
+
       {/* TAB: POP EVALUATIES */}
       {tab === "pop" && activePlayer && (
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1979,7 +2051,8 @@ export function TrainerView({
               >
                 {players.map((p) => (
                   <option key={p.id} value={p.id}>
-                    #{p.jerseyNumber} {p.name} ({p.position})
+                    {formatJerseyPrefix(p.jerseyNumber)}
+                    {p.name} ({p.position})
                   </option>
                 ))}
               </select>
@@ -2154,7 +2227,8 @@ export function TrainerView({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="font-semibold text-sm">
-                          #{p.jerseyNumber} {p.name} ({p.position})
+                          {formatJerseyPrefix(p.jerseyNumber)}
+                          {p.name} ({p.position})
                         </div>
                         <div className="text-xs text-rose-700 dark:text-rose-300 mt-1">
                           {p.injuryNote ||
@@ -2207,7 +2281,8 @@ export function TrainerView({
                   <option value="">Kies een fitte speler...</option>
                   {healthyPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
-                      #{p.jerseyNumber} {p.name} ({p.position})
+                      {formatJerseyPrefix(p.jerseyNumber)}
+                      {p.name} ({p.position})
                     </option>
                   ))}
                 </select>
@@ -2244,7 +2319,7 @@ export function TrainerView({
               <h2 className="font-bold text-base text-slate-900 dark:text-white">
                 {editingPlayerId
                   ? "Speler bewerken"
-                  : `Nieuwe speler (${team.id})`}
+                  : `Nieuwe speler (${team.name})`}
               </h2>
               <button
                 type="button"
@@ -2273,11 +2348,11 @@ export function TrainerView({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Rugnummer
+                    Rugnummer (0 = nog onbekend)
                   </label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     max={99}
                     required
                     value={pJersey}

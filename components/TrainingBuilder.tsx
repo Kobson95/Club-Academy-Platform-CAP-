@@ -31,7 +31,11 @@ import {
   PitchPreview,
   renderDiagramToSvgString,
 } from "./PitchDesigner";
-import { getThemesForCategory, RBFA_THEMES } from "@/lib/rbfaThemes";
+import {
+  getThemesForCategory,
+  RBFA_THEMES,
+  resolveThemeCategory,
+} from "@/lib/rbfaThemes";
 import {
   AcademyState,
   AgeGroup,
@@ -57,6 +61,8 @@ export interface TrainingUpdatePayload {
 
 interface Props {
   teamId: AgeGroup;
+  teamName?: string;
+  themeCategory?: string;
   coachName: string;
   trainings: AcademyState["trainings"];
   editSessionId?: string | null;
@@ -211,8 +217,10 @@ export function printVisualTrainingSheet(
     themeIds: string[];
     blocks: TrainingBlock[];
   },
-  coachName: string
+  coachName: string,
+  teamLabel?: string
 ) {
+  const displayTeam = teamLabel?.trim() || session.teamId;
   const themes = RBFA_THEMES.filter((t) => session.themeIds.includes(t.id));
   const themeBadges = themes
     .map(
@@ -293,7 +301,7 @@ export function printVisualTrainingSheet(
       <h1 style="margin:4px 0 0 0;font-size:20px;">${escapeHtml(session.title)}</h1>
     </div>
     <div style="text-align:right;font-size:12px;color:#CBD5E1;">
-      <div><strong>${escapeHtml(session.teamId)}</strong> · Coach ${escapeHtml(coachName)}</div>
+      <div><strong>${escapeHtml(displayTeam)}</strong> · Coach ${escapeHtml(coachName)}</div>
       <div>${escapeHtml(session.date)} · Totale duur: <strong>${session.durationMin} min</strong></div>
     </div>
   </div>
@@ -308,11 +316,16 @@ export function printVisualTrainingSheet(
     win.document.write(html);
     win.document.close();
   } else {
+    const safeTeamSlug =
+      displayTeam
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "ploeg";
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `trainingsfiche-${session.teamId}-${session.date}.html`;
+    a.download = `trainingsfiche-${safeTeamSlug}-${session.date}.html`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -320,6 +333,8 @@ export function printVisualTrainingSheet(
 
 export function TrainingBuilder({
   teamId,
+  teamName,
+  themeCategory,
   coachName,
   trainings,
   editSessionId,
@@ -345,7 +360,15 @@ export function TrainingBuilder({
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const categoryThemes = useMemo(() => getThemesForCategory(teamId), [teamId]);
+  const displayTeamName = teamName?.trim() || teamId;
+  const resolvedThemeCategory = useMemo(
+    () => resolveThemeCategory(themeCategory ?? displayTeamName),
+    [themeCategory, displayTeamName]
+  );
+  const categoryThemes = useMemo(
+    () => getThemesForCategory(resolvedThemeCategory),
+    [resolvedThemeCategory]
+  );
   const totalMinutes = useMemo(
     () => blocks.reduce((sum, b) => sum + (Number(b.durationMin) || 0), 0),
     [blocks]
@@ -571,7 +594,7 @@ export function TrainingBuilder({
   const handleSaveSession = async (forceNewCopy = false) => {
     if (isSaving) return;
 
-    const cleanTitle = title.trim() || `Training ${teamId} (${date})`;
+    const cleanTitle = title.trim() || `Training ${displayTeamName} (${date})`;
     const cleanBlocks = cloneBlocks(blocks, forceNewCopy);
     const payload = {
       teamId,
@@ -667,13 +690,14 @@ export function TrainingBuilder({
                 printVisualTrainingSheet(
                   {
                     teamId,
-                    title: title.trim() || `Training ${teamId}`,
+                    title: title.trim() || `Training ${displayTeamName}`,
                     date,
                     durationMin: totalMinutes,
                     themeIds: selectedThemeIds,
                     blocks,
                   },
-                  coachName
+                  coachName,
+                  displayTeamName
                 )
               }
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -831,7 +855,8 @@ export function TrainingBuilder({
             <div>
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
                 <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
-                Koppel Voetbal Vlaanderen / RBFA-thema&apos;s ({teamId})
+                Koppel Voetbal Vlaanderen / RBFA-thema&apos;s ({displayTeamName} · leerlijn{" "}
+                {resolvedThemeCategory})
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {categoryThemes.map((th) => {
@@ -1272,7 +1297,7 @@ export function TrainingBuilder({
           {trainings.length === 0 ? (
             <div className="glass-card p-8 text-center space-y-3">
               <p className="text-sm text-slate-500">
-                Nog geen trainingen opgeslagen voor {teamId}.
+                Nog geen trainingen opgeslagen voor {displayTeamName}.
               </p>
               <button
                 type="button"
@@ -1361,7 +1386,9 @@ export function TrainingBuilder({
 
                       <button
                         type="button"
-                        onClick={() => printVisualTrainingSheet(session, coachName)}
+                        onClick={() =>
+                          printVisualTrainingSheet(session, coachName, displayTeamName)
+                        }
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white text-xs font-bold transition"
                       >
                         <Printer className="w-3.5 h-3.5" /> Print / PDF

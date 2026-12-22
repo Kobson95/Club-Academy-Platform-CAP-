@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { RBFA_THEMES } from "./rbfaThemes";
+import { RBFA_THEMES, resolveThemeCategory } from "./rbfaThemes";
 import type {
   AcademyState,
   AgeGroup,
@@ -14,6 +14,8 @@ import type {
   TrainingBlock,
   TrainingSession,
 } from "./types";
+
+export { resolveThemeCategory };
 
 // Komt overeen met Postgres CHECK-constraint players_availability_status_check:
 // ('available', 'modified', 'unavailable')
@@ -58,6 +60,7 @@ export interface MedicalPlayerSummary {
   teamId: AgeGroup;
   teamUuid: string;
   teamName: string;
+  ageGroup?: string;
   name: string;
   jerseyNumber: number;
   position: PlayerPosition;
@@ -89,6 +92,9 @@ export interface MedicalMutationResult {
 export interface TeamMapping {
   uuidByAgeGroup: Partial<Record<AgeGroup, string>>;
   ageGroupByUuid: Record<string, AgeGroup>;
+  uuidByTeamId: Record<string, string>;
+  teamNameByUuid: Record<string, string>;
+  ageGroupLabelByUuid: Record<string, string>;
 }
 
 export interface ThemeMapping {
@@ -258,13 +264,49 @@ interface DbMedicalCaseRow {
   updated_at: string;
 }
 
-export function parseAgeGroup(value?: string | null): AgeGroup | undefined {
+export function parseAgeGroup(value?: string | null): "U13" | "U15" | "U17" | undefined {
   if (!value) return undefined;
   const upper = value.trim().toUpperCase();
   if (upper.includes("U13")) return "U13";
   if (upper.includes("U15")) return "U15";
   if (upper.includes("U17")) return "U17";
   return undefined;
+}
+
+function extractAgeNumber(value?: string | null): number | null {
+  if (!value) return null;
+  const match = value.trim().toUpperCase().match(/\bU\s*(\d{1,2})(?!\d)/);
+  return match ? Number(match[1]) : null;
+}
+
+export function compareTeamLabels(
+  aName: string,
+  bName: string,
+  aAge?: string | null,
+  bAge?: string | null
+): number {
+  const aNum = extractAgeNumber(aAge) ?? extractAgeNumber(aName) ?? 999;
+  const bNum = extractAgeNumber(bAge) ?? extractAgeNumber(bName) ?? 999;
+  if (aNum !== bNum) return aNum - bNum;
+
+  const aIsGirls = /meisjes|dames|girls|vrouwen/i.test(`${aAge ?? ""} ${aName}`);
+  const bIsGirls = /meisjes|dames|girls|vrouwen/i.test(`${bAge ?? ""} ${bName}`);
+  if (aIsGirls !== bIsGirls) return aIsGirls ? 1 : -1;
+
+  return aName.localeCompare(bName, "nl", { numeric: true, sensitivity: "base" });
+}
+
+export function resolveTeamUuid(
+  teamIdOrGroup: string,
+  teamMapping: TeamMapping
+): string | undefined {
+  if (teamMapping.uuidByTeamId[teamIdOrGroup]) {
+    return teamMapping.uuidByTeamId[teamIdOrGroup];
+  }
+  if (isUuid(teamIdOrGroup)) {
+    return teamIdOrGroup;
+  }
+  return teamMapping.uuidByAgeGroup[teamIdOrGroup];
 }
 
 function normalizePosition(value: string): PlayerPosition {
@@ -519,7 +561,7 @@ export async function loadAcademyData(
         "id, team_id, full_name, jersey_number, position, minutes_played_season, availability_status, availability_note, promotion_ready"
       )
       .eq("club_id", clubId)
-      .order("jersey_number", { ascending: true }),
+      .order("jersey_number", { ascending: true, nullsFirst: false }),
     supabase
       .from("development_themes")
       .select("id, age_group, phase, title")
@@ -606,26 +648,43 @@ export async function loadAcademyData(
   const teamMapping: TeamMapping = {
     uuidByAgeGroup: {},
     ageGroupByUuid: {},
+    uuidByTeamId: {},
+    teamNameByUuid: {},
+    ageGroupLabelByUuid: {},
   };
 
   const teams: Team[] = [];
+  const teamByUuid = new Map<string, Team>();
+
   for (const row of dbTeams) {
-    const group = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
-    if (!group) continue;
-    teamMapping.uuidByAgeGroup[group] = row.id;
-    teamMapping.ageGroupByUuid[row.id] = group;
-    teams.push({
-      id: group,
+    const rawAgeLabel = (row.age_group ?? "").trim() || row.name;
+    const legacyGroup = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
+
+    teamMapping.uuidByTeamId[row.id] = row.id;
+    teamMapping.teamNameByUuid[row.id] = row.name;
+    teamMapping.ageGroupLabelByUuid[row.id] = rawAgeLabel;
+    teamMapping.ageGroupByUuid[row.id] = row.id;
+
+    if (legacyGroup && !teamMapping.uuidByAgeGroup[legacyGroup]) {
+      teamMapping.uuidByAgeGroup[legacyGroup] = row.id;
+    }
+
+    const team: Team = {
+      id: row.id,
       name: row.name,
+      ageGroup: rawAgeLabel,
+      themeCategory: resolveThemeCategory(rawAgeLabel || row.name),
       coachName: row.coach_name || "Hoofdtrainer",
       seasonMatchesPlayed: Number(row.season_matches_played ?? 0),
       seasonMinutesPerMatch: Number(row.match_duration_minutes ?? 80),
       lastUpdatedIso: row.last_updated_at || new Date().toISOString(),
-    });
+    };
+
+    teams.push(team);
+    teamByUuid.set(row.id, team);
   }
 
-  const ageOrder: Record<AgeGroup, number> = { U13: 1, U15: 2, U17: 3 };
-  teams.sort((a, b) => ageOrder[a.id] - ageOrder[b.id]);
+  teams.sort((a, b) => compareTeamLabels(a.name, b.name, a.ageGroup, b.ageGroup));
 
   const themeMapping = buildThemeMapping(dbThemes);
 
@@ -668,8 +727,7 @@ export async function loadAcademyData(
 
   const players: Player[] = [];
   for (const row of dbPlayers) {
-    const group = teamMapping.ageGroupByUuid[row.team_id];
-    if (!group) continue;
+    if (!teamByUuid.has(row.team_id)) continue;
 
     const note =
       row.availability_note?.trim() ||
@@ -679,7 +737,7 @@ export async function loadAcademyData(
 
     players.push({
       id: row.id,
-      teamId: group,
+      teamId: row.team_id,
       name: row.full_name,
       jerseyNumber: Number(row.jersey_number ?? 0),
       position: normalizePosition(row.position),
@@ -691,6 +749,22 @@ export async function loadAcademyData(
       evaluations: evalsByPlayer.get(row.id) ?? [],
     });
   }
+
+  players.sort((a, b) => {
+    const teamA = teamByUuid.get(a.teamId);
+    const teamB = teamByUuid.get(b.teamId);
+    const teamCmp = compareTeamLabels(
+      teamA?.name ?? "",
+      teamB?.name ?? "",
+      teamA?.ageGroup,
+      teamB?.ageGroup
+    );
+    if (teamCmp !== 0) return teamCmp;
+    const jerseyA = a.jerseyNumber > 0 ? a.jerseyNumber : 999;
+    const jerseyB = b.jerseyNumber > 0 ? b.jerseyNumber : 999;
+    if (jerseyA !== jerseyB) return jerseyA - jerseyB;
+    return a.name.localeCompare(b.name, "nl", { sensitivity: "base" });
+  });
 
   const trainingIds = dbTrainings.map((t) => t.id);
   const themeIdsByTraining = new Map<string, string[]>();
@@ -723,8 +797,7 @@ export async function loadAcademyData(
 
   const trainings: TrainingSession[] = [];
   for (const row of dbTrainings) {
-    const group = teamMapping.ageGroupByUuid[row.team_id];
-    if (!group) continue;
+    if (!teamByUuid.has(row.team_id)) continue;
 
     const blocks = Array.isArray(row.blocks) ? (row.blocks as TrainingBlock[]) : [];
     const attachment: TrainingAttachment | undefined = row.attachment_name
@@ -736,7 +809,7 @@ export async function loadAcademyData(
 
     trainings.push({
       id: row.id,
-      teamId: group,
+      teamId: row.team_id,
       title: row.title,
       date: row.training_date,
       durationMin: Number(row.duration_min ?? 75),
@@ -749,8 +822,7 @@ export async function loadAcademyData(
 
   const matches: HydratedMatchRecord[] = [];
   for (const row of dbMatches) {
-    const group = teamMapping.ageGroupByUuid[row.team_id];
-    if (!group) continue;
+    if (!teamByUuid.has(row.team_id)) continue;
 
     const matchStats = statsByMatch.get(row.id) ?? [];
     const minutesByPlayer: Record<string, number> = {};
@@ -767,7 +839,7 @@ export async function loadAcademyData(
 
     matches.push({
       id: row.id,
-      teamId: group,
+      teamId: row.team_id,
       date: row.match_date,
       opponent: row.opponent,
       isHome: Boolean(row.is_home),
@@ -843,7 +915,7 @@ export async function loadMedicalWorkspaceData(
         "id, team_id, full_name, jersey_number, position, availability_status, availability_note"
       )
       .eq("club_id", clubId)
-      .order("jersey_number", { ascending: true }),
+      .order("jersey_number", { ascending: true, nullsFirst: false }),
     loadMedicalCases(supabase, clubId),
   ]);
 
@@ -854,15 +926,16 @@ export async function loadMedicalWorkspaceData(
     throw new Error(`Spelers laden mislukt: ${playersRes.error.message}`);
   }
 
-  const teamByUuid = new Map<string, { ageGroup: AgeGroup; name: string }>();
+  const teamByUuid = new Map<string, { ageGroup: string; name: string }>();
   for (const row of (teamsRes.data ?? []) as Array<{
     id: string;
     age_group: string;
     name: string;
   }>) {
-    const group = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
-    if (!group) continue;
-    teamByUuid.set(row.id, { ageGroup: group, name: row.name });
+    teamByUuid.set(row.id, {
+      ageGroup: (row.age_group ?? "").trim() || row.name,
+      name: row.name,
+    });
   }
 
   const players: MedicalPlayerSummary[] = [];
@@ -879,9 +952,10 @@ export async function loadMedicalWorkspaceData(
     if (!team) continue;
     players.push({
       id: row.id,
-      teamId: team.ageGroup,
+      teamId: row.team_id,
       teamUuid: row.team_id,
       teamName: team.name,
+      ageGroup: team.ageGroup,
       name: row.full_name,
       jerseyNumber: Number(row.jersey_number ?? 0),
       position: normalizePosition(row.position),
@@ -890,10 +964,14 @@ export async function loadMedicalWorkspaceData(
     });
   }
 
-  const ageOrder: Record<AgeGroup, number> = { U13: 1, U15: 2, U17: 3 };
-  players.sort(
-    (a, b) => ageOrder[a.teamId] - ageOrder[b.teamId] || a.jerseyNumber - b.jerseyNumber
-  );
+  players.sort((a, b) => {
+    const teamCmp = compareTeamLabels(a.teamName, b.teamName, a.ageGroup, b.ageGroup);
+    if (teamCmp !== 0) return teamCmp;
+    const jerseyA = a.jerseyNumber > 0 ? a.jerseyNumber : 999;
+    const jerseyB = b.jerseyNumber > 0 ? b.jerseyNumber : 999;
+    if (jerseyA !== jerseyB) return jerseyA - jerseyB;
+    return a.name.localeCompare(b.name, "nl", { sensitivity: "base" });
+  });
 
   return { players, cases };
 }
@@ -1006,16 +1084,21 @@ export async function savePlayerInDb(
   teamMapping: TeamMapping,
   input: SavePlayerInput
 ): Promise<void> {
-  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  const teamUuid = resolveTeamUuid(input.teamId, teamMapping);
   if (!teamUuid) {
     throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
   }
 
   const cleanNote = input.injuryNote?.trim() || null;
+  const normalizedJersey =
+    Number.isFinite(input.jerseyNumber) && input.jerseyNumber > 0
+      ? Math.min(99, Math.round(input.jerseyNumber))
+      : null;
+
   const payload = {
     team_id: teamUuid,
     full_name: input.name.trim(),
-    jersey_number: Math.max(1, Math.min(99, Math.round(input.jerseyNumber))),
+    jersey_number: normalizedJersey,
     position: input.position,
     minutes_played_season: Math.max(0, Math.round(input.minutesPlayedSeason)),
     availability_status: cleanNote ? AVAILABILITY_INJURED : AVAILABILITY_FIT,
@@ -1145,7 +1228,7 @@ export async function createTrainingInDb(
   currentPlayers: Player[],
   input: CreateTrainingInput
 ): Promise<void> {
-  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  const teamUuid = resolveTeamUuid(input.teamId, teamMapping);
   if (!teamUuid) {
     throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
   }
@@ -1183,7 +1266,7 @@ export async function createTrainingInDb(
     }
   }
 
-  const teamPlayers = currentPlayers.filter((p) => p.teamId === input.teamId);
+  const teamPlayers = currentPlayers.filter((p) => p.teamId === teamUuid);
   if (teamPlayers.length > 0) {
     const nowIso = new Date().toISOString();
     const { error: attErr } = await supabase.from("attendance_records").insert(
@@ -1255,7 +1338,7 @@ export async function updateTrainingInDb(
     throw new Error(`Training opzoeken mislukt: ${fetchErr?.message ?? "niet gevonden"}`);
   }
 
-  const teamUuid = currentRow.team_id || teamMapping.uuidByAgeGroup[input.teamId];
+  const teamUuid = currentRow.team_id || resolveTeamUuid(input.teamId, teamMapping);
   const oldAttachmentPath = (currentRow.attachment_path as string | null) ?? null;
 
   let uploaded: { path: string; name: string } | null = null;
@@ -1387,7 +1470,7 @@ export async function logMatchInDb(
     assistProviderId?: string;
   }
 ): Promise<void> {
-  const teamUuid = teamMapping.uuidByAgeGroup[input.teamId];
+  const teamUuid = resolveTeamUuid(input.teamId, teamMapping);
   if (!teamUuid) {
     throw new Error(`Geen ploeg-ID gevonden in Supabase voor ${input.teamId}.`);
   }
@@ -1413,7 +1496,7 @@ export async function logMatchInDb(
     throw new Error(`Wedstrijd opslaan mislukt: ${matchErr?.message ?? "onbekende fout"}`);
   }
 
-  const teamPlayers = currentState.players.filter((p) => p.teamId === input.teamId);
+  const teamPlayers = currentState.players.filter((p) => p.teamId === teamUuid);
   if (teamPlayers.length > 0) {
     const statRows = teamPlayers.map((p) => {
       const isStarter = input.starterIds.includes(p.id);
@@ -1449,7 +1532,7 @@ export async function logMatchInDb(
     );
   }
 
-  const team = currentState.teams.find((t) => t.id === input.teamId);
+  const team = currentState.teams.find((t) => t.id === teamUuid || t.id === input.teamId);
   await supabase
     .from("teams")
     .update({
@@ -1519,8 +1602,8 @@ export async function deleteMatchInDb(
   if (delErr) throw new Error(`Wedstrijd verwijderen mislukt: ${delErr.message}`);
 
   if (targetMatch) {
-    const teamUuid = teamMapping.uuidByAgeGroup[targetMatch.teamId];
-    const team = currentState.teams.find((t) => t.id === targetMatch.teamId);
+    const teamUuid = resolveTeamUuid(targetMatch.teamId, teamMapping);
+    const team = currentState.teams.find((t) => t.id === teamUuid || t.id === targetMatch.teamId);
     if (teamUuid && team) {
       await supabase
         .from("teams")
@@ -1544,7 +1627,7 @@ export async function addEvaluationInDb(
   evalInput: Omit<PlayerEvaluation, "id" | "date">
 ): Promise<void> {
   const player = currentState.players.find((p) => p.id === playerId);
-  const teamUuid = player ? teamMapping.uuidByAgeGroup[player.teamId] ?? null : null;
+  const teamUuid = player ? resolveTeamUuid(player.teamId, teamMapping) ?? null : null;
   const evalDate = new Date().toISOString().slice(0, 10);
 
   const { error } = await supabase.from("player_evaluations").insert({

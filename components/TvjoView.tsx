@@ -21,7 +21,7 @@ import {
 } from "recharts";
 import { getThemesForCategory } from "@/lib/rbfaThemes";
 import { getPlayerGrowthScore, getPlayerMinutesPercentage } from "@/lib/store";
-import { AcademyState } from "@/lib/types";
+import { AcademyState, AgeGroup, Team } from "@/lib/types";
 
 type TvjoSection =
   | "dashboard"
@@ -37,8 +37,26 @@ interface Props {
   onNavigate?: (section: TvjoSection) => void;
 }
 
+function resolveThemeCategory(team: Team): AgeGroup {
+  if (team.themeCategory) return team.themeCategory;
+  const raw = (team.ageGroup || team.name || "").toUpperCase();
+  const match = raw.match(/U(\d+)/);
+  if (match) {
+    const age = Number(match[1]);
+    if (age <= 13) return "U13";
+    if (age <= 16) return "U15";
+    return "U17";
+  }
+  return "U15";
+}
+
 export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
   const [onlyPromotion, setOnlyPromotion] = useState(false);
+
+  const teamById = useMemo(
+    () => new Map(state.teams.map((t) => [t.id, t])),
+    [state.teams]
+  );
 
   const teamSummaries = useMemo(() => {
     return state.teams.map((team) => {
@@ -48,22 +66,26 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
       const presentCount =
         latestTraining?.records.filter((r) => r.status === "present").length ??
         teamPlayers.length;
-      const attendancePct = Math.round(
-        (presentCount / Math.max(1, teamPlayers.length)) * 100
-      );
+      const attendancePct =
+        teamPlayers.length > 0
+          ? Math.round((presentCount / teamPlayers.length) * 100)
+          : 0;
 
       const minutesPcts = teamPlayers.map((p) =>
         getPlayerMinutesPercentage(state, p.id)
       );
-      const avgMinutesPct = Math.round(
-        minutesPcts.reduce((a, b) => a + b, 0) / Math.max(1, minutesPcts.length)
-      );
+      const avgMinutesPct =
+        minutesPcts.length > 0
+          ? Math.round(
+              minutesPcts.reduce((a, b) => a + b, 0) / minutesPcts.length
+            )
+          : 0;
       const under50Count = minutesPcts.filter((m) => m < 50).length;
       const injuriesCount = teamPlayers.filter((p) =>
         Boolean(p.injuryNote)
       ).length;
 
-      const allCategoryThemes = getThemesForCategory(team.id);
+      const allCategoryThemes = getThemesForCategory(resolveThemeCategory(team));
       const coveredThemeIds = new Set(teamTrainings.flatMap((t) => t.themeIds));
       const themeCoveragePct = Math.round(
         (allCategoryThemes.filter((th) => coveredThemeIds.has(th.id)).length /
@@ -81,6 +103,7 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
       return {
         team,
         teamId: team.id,
+        teamLabel: team.name,
         attendancePct,
         avgMinutesPct,
         under50Count,
@@ -96,13 +119,16 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
     [state.players]
   );
   const totalUnder50 = teamSummaries.reduce((a, b) => a + b.under50Count, 0);
-  const avgAttendance = Math.round(
-    teamSummaries.reduce((a, b) => a + b.attendancePct, 0) /
-      Math.max(1, teamSummaries.length)
-  );
+  const avgAttendance =
+    teamSummaries.length > 0
+      ? Math.round(
+          teamSummaries.reduce((a, b) => a + b.attendancePct, 0) /
+            teamSummaries.length
+        )
+      : 0;
 
   const talentRows = useMemo(() => {
-    const limit = section === "pop" ? 30 : 8;
+    const limit = section === "pop" ? 50 : 8;
     return state.players
       .map((p) => ({
         player: p,
@@ -114,7 +140,10 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
       .slice(0, limit);
   }, [state, onlyPromotion, section]);
 
-  const titleMap: Record<string, { kicker: string; title: string; subtitle: string }> = {
+  const titleMap: Record<
+    string,
+    { kicker: string; title: string; subtitle: string }
+  > = {
     dashboard: {
       kicker: "TVJO Helikopterview",
       title: "Clubbreed Opleidingsoverzicht",
@@ -131,10 +160,13 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
       kicker: "TVJO · Medische Cel",
       title: "Medische Radar & Return-to-Play",
       subtitle:
-        "Clubbreed overzicht van alle actieve blessures en revalidaties per leeftijdscategorie.",
+        "Clubbreed overzicht van alle actieve blessures en revalidaties per ploeg.",
     },
   };
   const header = titleMap[section] ?? titleMap.dashboard;
+
+  const chartMinWidth =
+    teamSummaries.length > 6 ? teamSummaries.length * 52 : undefined;
 
   return (
     <div className="space-y-6">
@@ -203,36 +235,58 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
       {section === "dashboard" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="glass-card p-6 space-y-3">
-            <h2 className="font-bold text-sm">Opkomst vs. Gem. Speelminuten (%)</h2>
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={teamSummaries}>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                  <XAxis dataKey="teamId" />
-                  <YAxis domain={[0, 100]} />
-                  <Tooltip />
-                  <Bar
-                    dataKey="attendancePct"
-                    name="Opkomst %"
-                    fill="#059669"
-                    radius={[6, 6, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="avgMinutesPct"
-                    name="Minuten %"
-                    fill="#0F172A"
-                    radius={[6, 6, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
+            <h2 className="font-bold text-sm">
+              Opkomst vs. Gem. Speelminuten (%)
+            </h2>
+            <div className="overflow-x-auto">
+              <div
+                className="h-72"
+                style={chartMinWidth ? { minWidth: `${chartMinWidth}px` } : undefined}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={teamSummaries}
+                    margin={{ bottom: teamSummaries.length > 6 ? 28 : 8 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
+                    <XAxis
+                      dataKey="teamLabel"
+                      interval={0}
+                      angle={teamSummaries.length > 6 ? -35 : 0}
+                      textAnchor={teamSummaries.length > 6 ? "end" : "middle"}
+                      height={teamSummaries.length > 6 ? 60 : 30}
+                      tick={{ fontSize: 11 }}
+                    />
+                    <YAxis domain={[0, 100]} />
+                    <Tooltip />
+                    <Bar
+                      dataKey="attendancePct"
+                      name="Opkomst %"
+                      fill="#059669"
+                      radius={[6, 6, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="avgMinutesPct"
+                      name="Minuten %"
+                      fill="#0F172A"
+                      radius={[6, 6, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 
           <div className="glass-card p-6 space-y-3">
-            <h2 className="font-bold text-sm">
-              Trainer Opvolging &amp; VV-Themadekking
-            </h2>
-            <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-bold text-sm">
+                Trainer Opvolging &amp; VV-Themadekking
+              </h2>
+              <span className="text-[11px] font-semibold text-slate-500">
+                {teamSummaries.length} ploegen
+              </span>
+            </div>
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
               {teamSummaries.map((row) => (
                 <div
                   key={row.team.id}
@@ -275,7 +329,9 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
                   </div>
                   <div className="flex items-center gap-2 text-xs">
                     <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span className="text-slate-500">VV/RBFA Thema-dekking:</span>
+                    <span className="text-slate-500">
+                      VV/RBFA Thema-dekking:
+                    </span>
                     <strong>{row.themeCoveragePct}%</strong>
                   </div>
                 </div>
@@ -311,25 +367,30 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {injuredPlayers.map((p) => (
-                <div
-                  key={p.id}
-                  className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <div className="font-semibold text-sm">
-                      {p.name}{" "}
-                      <span className="text-xs text-slate-500">({p.teamId})</span>
+              {injuredPlayers.map((p) => {
+                const teamName = teamById.get(p.teamId)?.name ?? p.teamId;
+                return (
+                  <div
+                    key={p.id}
+                    className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-semibold text-sm">
+                        {p.name}{" "}
+                        <span className="text-xs text-slate-500">
+                          ({teamName})
+                        </span>
+                      </div>
+                      <div className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">
+                        {p.injuryNote}
+                      </div>
                     </div>
-                    <div className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">
-                      {p.injuryNote}
-                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 shrink-0">
+                      Geblesseerd
+                    </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 shrink-0">
-                    Geblesseerd
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -384,31 +445,35 @@ export function TvjoView({ state, section = "dashboard", onNavigate }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {talentRows.map(({ player, growth, minutesPct }) => (
-                  <tr
-                    key={player.id}
-                    className="border-b border-slate-100 dark:border-slate-800/60"
-                  >
-                    <td className="py-3 pr-4 font-semibold">{player.name}</td>
-                    <td className="py-3 pr-4">{player.teamId}</td>
-                    <td className="py-3 pr-4">{player.position}</td>
-                    <td className="py-3 pr-4 font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                      +{growth.toFixed(2)}
-                    </td>
-                    <td className="py-3 pr-4 tabular-nums">{minutesPct}%</td>
-                    <td className="py-3">
-                      {player.promotionReady ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-                          Doorstroom-kandidaat
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-400">
-                          In ontwikkeling
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {talentRows.map(({ player, growth, minutesPct }) => {
+                  const teamName =
+                    teamById.get(player.teamId)?.name ?? player.teamId;
+                  return (
+                    <tr
+                      key={player.id}
+                      className="border-b border-slate-100 dark:border-slate-800/60"
+                    >
+                      <td className="py-3 pr-4 font-semibold">{player.name}</td>
+                      <td className="py-3 pr-4">{teamName}</td>
+                      <td className="py-3 pr-4">{player.position}</td>
+                      <td className="py-3 pr-4 font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        +{growth.toFixed(2)}
+                      </td>
+                      <td className="py-3 pr-4 tabular-nums">{minutesPct}%</td>
+                      <td className="py-3">
+                        {player.promotionReady ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                            Doorstroom-kandidaat
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">
+                            In ontwikkeling
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

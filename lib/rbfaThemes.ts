@@ -1,7 +1,7 @@
 import { AgeGroup, RbfaTheme } from "./types";
 
 export const RBFA_THEMES: RbfaTheme[] = [
-  // U13 — Middenbouw (8v8)
+  // U13 — Onderbouw / Middenbouw (t/m U13, 8v8)
   {
     id: "u13-bplus-1",
     category: "U13",
@@ -38,7 +38,7 @@ export const RBFA_THEMES: RbfaTheme[] = [
     description: "Eerste blik vooruit na recuperatie om ruimte achter de verdediging te benutten.",
   },
 
-  // U15 — Bovenbouw (overgang naar 11v11)
+  // U15 — Bovenbouw (U14-U15, overgang naar 11v11)
   {
     id: "u15-bplus-1",
     category: "U15",
@@ -75,7 +75,7 @@ export const RBFA_THEMES: RbfaTheme[] = [
     description: "Centrale as sluiten bij balverlies en omschakeling tegenstander afremmen.",
   },
 
-  // U17 — Pre-competitie / Postformatie (11v11)
+  // U17 — Pre-competitie / Postformatie (U16-U21, 11v11)
   {
     id: "u17-bplus-1",
     category: "U17",
@@ -113,6 +113,25 @@ export const RBFA_THEMES: RbfaTheme[] = [
   },
 ];
 
-export function getThemesForCategory(category: AgeGroup): RbfaTheme[] {
-  return RBFA_THEMES.filter((t) => t.category === category);
+export function resolveThemeCategory(value?: string | null): "U13" | "U15" | "U17" {
+  if (!value) return "U15";
+  const upper = value.trim().toUpperCase();
+  const match = upper.match(/\bU\s*(\d{1,2})(?!\d)/);
+  if (match) {
+    const age = Number(match[1]);
+    if (age <= 13) return "U13";
+    if (age <= 15) return "U15";
+    return "U17";
+  }
+  if (upper.includes("ONDERBOUW") || upper.includes("MIDDENBOUW")) return "U13";
+  if (upper.includes("BOVENBOUW")) return "U15";
+  if (upper.includes("POSTFORMATIE") || upper.includes("BELOFTEN") || upper.includes("SENIOR")) {
+    return "U17";
+  }
+  return "U15";
+}
+
+export function getThemesForCategory(category?: AgeGroup | null): RbfaTheme[] {
+  const resolved = resolveThemeCategory(category);
+  return RBFA_THEMES.filter((t) => t.category === resolved);
 }

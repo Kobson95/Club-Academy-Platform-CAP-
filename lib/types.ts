@@ -2,7 +2,7 @@ import type { PitchDiagramData } from "@/components/PitchDesigner";
 
 export type UserRole = "trainer" | "tvjo";
 
-export type AgeGroup = "U13" | "U15" | "U17";
+export type AgeGroup = string;
 
 export type PlayerPosition = "GK" | "DEF" | "MID" | "FWD";
 
@@ -41,7 +41,7 @@ export interface Player {
   goals?: number;
   assists?: number;
   injuryNote?: string;
-  promotionReady: boolean;
+  promotionReady?: boolean;
   evaluations: PlayerEvaluation[];
 }
 
@@ -52,8 +52,7 @@ export interface AttendanceRecord {
 }
 
 export interface TrainingAttachment {
-  name?: string;
-  fileName?: string;
+  name: string;
   dataUrl: string;
   type?: string;
   mimeType?: string;
@@ -70,7 +69,7 @@ export interface TrainingBlock {
   description?: string;
   fieldSize?: string;
   organization?: string;
-  coachingPoints: string;
+  coachingPoints?: string;
   diagram?: PitchDiagramData;
 }
 
@@ -86,23 +85,14 @@ export interface TrainingSession {
   attachment?: TrainingAttachment;
 }
 
-export interface MatchPlayerStat {
-  playerId: string;
-  starter: boolean;
-  minutes: number;
-  goals: number;
-  assists: number;
-}
-
 export interface MatchRecord {
   id: string;
   teamId: AgeGroup;
   date: string;
   opponent: string;
-  isHome: boolean;
   scoreFor: number;
   scoreAgainst: number;
-  durationMinutes: number;
+  durationMinutes?: number;
   durationMin?: number;
   starterIds?: string[];
   goalScorerId?: string;
@@ -110,12 +100,13 @@ export interface MatchRecord {
   goalScorerIds?: string[];
   assistProviderIds?: string[];
   minutesByPlayer?: Record<string, number>;
-  stats: MatchPlayerStat[];
 }
 
 export interface Team {
   id: AgeGroup;
   name: string;
+  ageGroup?: string;
+  themeCategory?: "U13" | "U15" | "U17";
   coachName: string;
   seasonMatchesPlayed: number;
   seasonMinutesPerMatch: number;
@@ -124,10 +115,10 @@ export interface Team {
 
 export interface RbfaTheme {
   id: string;
-  category: AgeGroup;
+  category?: AgeGroup;
   phase: string;
   title: string;
-  description: string;
+  description?: string;
   ageGroups?: AgeGroup[];
   categories?: AgeGroup[];
 }

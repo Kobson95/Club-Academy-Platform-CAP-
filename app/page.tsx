@@ -32,6 +32,7 @@ import { TvjoView } from "@/components/TvjoView";
 import { getSupabaseBrowserClient } from "@/lib/supabaseClient";
 import {
   addEvaluationInDb,
+  compareTeamLabels,
   createTrainingInDb,
   deleteMatchInDb,
   deleteMedicalCaseInDb,
@@ -43,7 +44,7 @@ import {
   logMatchInDb,
   MedicalMutationResult,
   MedicalWorkspaceData,
-  parseAgeGroup,
+  resolveTeamUuid,
   saveMedicalCaseInDb,
   SaveMedicalCaseInput,
   savePlayerInDb,
@@ -80,6 +81,7 @@ interface SessionContext {
   clubId: string;
   clubName: string;
   dbRole: DbRole;
+  assignedTeamName?: string;
 }
 
 const EMPTY_MEDICAL_WORKSPACE: MedicalWorkspaceData = {
@@ -116,6 +118,9 @@ export default function HomePage() {
   const [teamMapping, setTeamMapping] = useState<TeamMapping>({
     uuidByAgeGroup: {},
     ageGroupByUuid: {},
+    uuidByTeamId: {},
+    teamNameByUuid: {},
+    ageGroupLabelByUuid: {},
   });
   const [themeMapping, setThemeMapping] = useState<ThemeMapping>({
     uuidByFrontendId: {},
@@ -278,6 +283,7 @@ export default function HomePage() {
         }
 
         let assignedTeamId: AgeGroup | undefined;
+        let assignedTeamName: string | undefined;
         if (dbRole === "trainer") {
           const { data: staffRows } = await supabase
             .from("team_staff")
@@ -288,15 +294,22 @@ export default function HomePage() {
           if (teamIds.length > 0) {
             const { data: teamRows } = await supabase
               .from("teams")
-              .select("age_group, name")
+              .select("id, age_group, name")
+              .eq("club_id", clubId)
               .in("id", teamIds);
 
-            for (const row of teamRows ?? []) {
-              const parsed = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
-              if (parsed) {
-                assignedTeamId = parsed;
-                break;
-              }
+            const sortedTeams = [
+              ...((teamRows ?? []) as Array<{
+                id: string;
+                age_group: string | null;
+                name: string;
+              }>),
+            ].sort((a, b) => compareTeamLabels(a.name, b.name, a.age_group, b.age_group));
+
+            if (sortedTeams.length > 0) {
+              assignedTeamId = String(sortedTeams[0].id);
+              assignedTeamName =
+                sortedTeams[0].name || sortedTeams[0].age_group || "Ploeg";
             }
           }
 
@@ -316,7 +329,7 @@ export default function HomePage() {
               dbRole,
             });
             setBlockedMessage(
-              "Je account is gekoppeld aan de club, maar nog niet aan een ploeg (U13 / U15 / U17) toegewezen. Vraag je clubbeheerder om je aan je ploeg te koppelen."
+              "Je account is gekoppeld aan de club, maar nog niet aan een ploeg toegewezen. Vraag je clubbeheerder om je aan je ploeg te koppelen."
             );
             return;
           }
@@ -337,6 +350,7 @@ export default function HomePage() {
           clubId,
           clubName,
           dbRole,
+          assignedTeamName,
         });
         setSection(appRole === "tvjo" ? "dashboard" : "attendance");
 
@@ -408,6 +422,14 @@ export default function HomePage() {
   const user = sessionCtx?.user ?? null;
   const canAccessMedicalCases =
     sessionCtx?.dbRole === "club_admin" || sessionCtx?.dbRole === "medical";
+
+  const assignedTeamLabel = useMemo(() => {
+    if (sessionCtx?.assignedTeamName) return sessionCtx.assignedTeamName;
+    if (user?.teamId && state) {
+      return state.teams.find((t) => t.id === user.teamId)?.name ?? "Ploeg";
+    }
+    return "Ploeg";
+  }, [sessionCtx, state, user]);
 
   const scopedPlayers = useMemo(() => {
     if (!state || !user) return [];
@@ -524,7 +546,9 @@ export default function HomePage() {
 
     // Optimistisch bijwerken voor directe feedback langs het veld
     const targetTraining = state.trainings.find((t) => t.id === trainingId);
-    const teamUuid = targetTraining ? teamMapping.uuidByAgeGroup[targetTraining.teamId] : undefined;
+    const teamUuid = targetTraining
+      ? resolveTeamUuid(targetTraining.teamId, teamMapping)
+      : undefined;
     setState(updateAttendanceRecord(state, trainingId, playerId, status, rpe));
     setSyncStatus("saving");
     setDbError(null);
@@ -867,12 +891,12 @@ export default function HomePage() {
               ? "Overzicht"
               : "Huidig Team"}
           </div>
-          <div className="text-xs font-bold text-white mt-0.5">
+          <div className="text-xs font-bold text-white mt-0.5 truncate">
             {sessionCtx.dbRole === "medical"
               ? "Kine & Return-to-Play"
               : user.role === "tvjo"
               ? "Clubbrede Opleiding"
-              : `${user.teamId} · ${scopedPlayers.length} Spelers`}
+              : `${assignedTeamLabel} · ${scopedPlayers.length} Spelers`}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5 truncate">
             {user.name} ·{" "}
@@ -1072,9 +1096,8 @@ export default function HomePage() {
               Nog geen ploegen in {sessionCtx.clubName}
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Draai eerst het SQL-script van Stap 4A in Supabase → SQL Editor om de
-              testploegen (U13, U15, U17) en fictieve spelers aan te maken, en klik daarna
-              op vernieuwen.
+              Voeg eerst ploegen en spelers toe in Supabase (of controleer of je account
+              leestoegang heeft via RLS) en klik daarna op vernieuwen.
             </p>
             <button
               type="button"

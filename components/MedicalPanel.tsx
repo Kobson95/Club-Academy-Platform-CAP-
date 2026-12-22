@@ -17,12 +17,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  MedicalCaseRecord,
-  MedicalMutationResult,
-  MedicalPhase,
-  MedicalPlayerSummary,
-  SaveMedicalCaseInput,
+import {
+  compareTeamLabels,
+  type MedicalCaseRecord,
+  type MedicalMutationResult,
+  type MedicalPhase,
+  type MedicalPlayerSummary,
+  type SaveMedicalCaseInput,
 } from "@/lib/supabaseData";
 import type { AgeGroup } from "@/lib/types";
 
@@ -112,6 +113,10 @@ function formatDateNl(iso?: string | null): string {
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
+function formatJerseyPrefix(jerseyNumber: number): string {
+  return jerseyNumber > 0 ? `#${jerseyNumber} ` : "";
+}
+
 export function MedicalPanel({
   clubName,
   roleLabel,
@@ -156,10 +161,19 @@ export function MedicalPanel({
   }, [players]);
 
   const availableTeams = useMemo(() => {
-    const seen = new Set<AgeGroup>();
-    for (const p of players) seen.add(p.teamId);
-    const order: AgeGroup[] = ["U13", "U15", "U17"];
-    return order.filter((g) => seen.has(g));
+    const map = new Map<string, { id: string; name: string; ageGroup?: string }>();
+    for (const p of players) {
+      if (!map.has(p.teamId)) {
+        map.set(p.teamId, {
+          id: p.teamId,
+          name: p.teamName,
+          ageGroup: p.ageGroup,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      compareTeamLabels(a.name, b.name, a.ageGroup, b.ageGroup)
+    );
   }, [players]);
 
   const stats = useMemo(() => {
@@ -170,7 +184,7 @@ export function MedicalPanel({
 
     for (const c of cases) {
       const p = playerMap.get(c.playerId);
-      if (teamFilter !== "all" && p && p.teamId !== teamFilter) continue;
+      if (teamFilter !== "all" && (!p || p.teamId !== teamFilter)) continue;
       if (c.phase === "cleared") {
         cleared += 1;
       } else {
@@ -217,10 +231,16 @@ export function MedicalPanel({
 
         if (q) {
           const nameMatch = (player?.name ?? "").toLowerCase().includes(q);
-          const jerseyMatch = player ? String(player.jerseyNumber).includes(q) : false;
+          const teamMatch = (player?.teamName ?? "").toLowerCase().includes(q);
+          const jerseyMatch =
+            player && player.jerseyNumber > 0
+              ? String(player.jerseyNumber).includes(q)
+              : false;
           const guidanceMatch = (c.coachGuidance ?? "").toLowerCase().includes(q);
           const diagMatch = (c.diagnosisPrivate ?? "").toLowerCase().includes(q);
-          if (!nameMatch && !jerseyMatch && !guidanceMatch && !diagMatch) return false;
+          if (!nameMatch && !teamMatch && !jerseyMatch && !guidanceMatch && !diagMatch) {
+            return false;
+          }
         }
         return true;
       })
@@ -528,7 +548,8 @@ export function MedicalPanel({
               >
                 <Plus className="w-3 h-3 text-rose-600" />
                 <span>
-                  {p.teamId} · #{p.jerseyNumber} {p.name}
+                  {p.teamName} · {formatJerseyPrefix(p.jerseyNumber)}
+                  {p.name}
                 </span>
               </button>
             ))}
@@ -539,33 +560,50 @@ export function MedicalPanel({
       {/* Filter- & zoekbalk */}
       <div className="glass-card p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
-            <button
-              type="button"
-              onClick={() => setTeamFilter("all")}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition ${
-                teamFilter === "all"
-                  ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-              }`}
+          {availableTeams.length > 5 ? (
+            <select
+              value={teamFilter}
+              onChange={(e) => setTeamFilter(e.target.value as "all" | AgeGroup)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
             >
-              Alle ploegen
-            </button>
-            {availableTeams.map((g) => (
+              <option value="all">
+                Ploeg: Alle ploegen ({availableTeams.length})
+              </option>
+              {availableTeams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="inline-flex flex-wrap rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
               <button
-                key={g}
                 type="button"
-                onClick={() => setTeamFilter(g)}
+                onClick={() => setTeamFilter("all")}
                 className={`px-2.5 py-1 rounded-md text-xs font-semibold transition ${
-                  teamFilter === g
+                  teamFilter === "all"
                     ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
                     : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                 }`}
               >
-                {g}
+                Alle ploegen
               </button>
-            ))}
-          </div>
+              {availableTeams.map((team) => (
+                <button
+                  key={team.id}
+                  type="button"
+                  onClick={() => setTeamFilter(team.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition ${
+                    teamFilter === team.id
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  }`}
+                >
+                  {team.name}
+                </button>
+              ))}
+            </div>
+          )}
 
           <select
             value={phaseFilter}
@@ -587,7 +625,7 @@ export function MedicalPanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Zoek speler, richtlijn of diagnose..."
+            placeholder="Zoek speler, ploeg, richtlijn of diagnose..."
             className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
           />
         </div>
@@ -627,12 +665,12 @@ export function MedicalPanel({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-base text-slate-900 dark:text-white">
                         {player
-                          ? `#${player.jerseyNumber} ${player.name}`
+                          ? `${formatJerseyPrefix(player.jerseyNumber)}${player.name}`
                           : "Onbekende speler"}
                       </span>
                       {player && (
                         <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                          {player.teamId} · {player.position}
+                          {player.teamName} · {player.position}
                         </span>
                       )}
                     </div>
@@ -798,11 +836,12 @@ export function MedicalPanel({
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium"
                 >
                   <option value="">Kies een speler...</option>
-                  {availableTeams.map((teamKey) => (
-                    <optgroup key={teamKey} label={teamKey}>
-                      {(playersByTeam[teamKey] ?? []).map((p) => (
+                  {availableTeams.map((team) => (
+                    <optgroup key={team.id} label={team.name}>
+                      {(playersByTeam[team.id] ?? []).map((p) => (
                         <option key={p.id} value={p.id}>
-                          #{p.jerseyNumber} {p.name} ({p.position})
+                          {formatJerseyPrefix(p.jerseyNumber)}
+                          {p.name} ({p.position})
                         </option>
                       ))}
                     </optgroup>
@@ -850,7 +889,8 @@ export function MedicalPanel({
                         onClick={() => setPhase(ph)}
                         className={`px-2.5 py-2 rounded-lg border text-xs font-bold transition ${
                           active
-                            ? PHASE_META[ph].badgeClass + " ring-2 ring-offset-1 ring-slate-300 dark:ring-slate-600"
+                            ? PHASE_META[ph].badgeClass +
+                              " ring-2 ring-offset-1 ring-slate-300 dark:ring-slate-600"
                             : "border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800"
                         }`}
                       >
