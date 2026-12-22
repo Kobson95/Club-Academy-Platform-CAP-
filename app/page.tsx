@@ -27,7 +27,6 @@ import {
   PlayerSavePayload,
   TrainerView,
 } from "@/components/TrainerView";
-import { TrainingUpdatePayload } from "@/components/TrainingBuilder";
 import { TvjoView } from "@/components/TvjoView";
 import { getSupabaseBrowserClient } from "@/lib/supabaseClient";
 import {
@@ -38,7 +37,9 @@ import {
   deleteMedicalCaseInDb,
   deletePlayerInDb,
   deleteTrainingInDb,
+  getPlayerTeamUuids,
   getTrainingAttachmentSignedUrl,
+  linkPlayerToTeamInDb,
   loadAcademyData,
   loadMedicalWorkspaceData,
   logMatchInDb,
@@ -50,10 +51,12 @@ import {
   savePlayerInDb,
   TeamMapping,
   ThemeMapping,
+  unlinkPlayerFromTeamInDb,
   updateAttendanceInDb,
   updateMatchInDb,
   updateTrainingInDb,
 } from "@/lib/supabaseData";
+import { TrainingUpdatePayload } from "@/components/TrainingBuilder";
 import { updateAttendanceRecord } from "@/lib/store";
 import {
   AcademyState,
@@ -81,12 +84,25 @@ interface SessionContext {
   clubId: string;
   clubName: string;
   dbRole: DbRole;
+  assignedTeamIds: AgeGroup[];
+  assignedTeamNames: string[];
   assignedTeamName?: string;
 }
 
 const EMPTY_MEDICAL_WORKSPACE: MedicalWorkspaceData = {
   players: [],
   cases: [],
+};
+
+const EMPTY_TEAM_MAPPING: TeamMapping = {
+  uuidByAgeGroup: {},
+  ageGroupByUuid: {},
+  uuidByTeamId: {},
+  teamNameByUuid: {},
+  ageGroupLabelByUuid: {},
+  playerIdsByTeamUuid: {},
+  teamUuidsByPlayerId: {},
+  primaryTeamUuidByPlayerId: {},
 };
 
 function getInitials(name: string): string {
@@ -115,13 +131,7 @@ export default function HomePage() {
   const [state, setState] = useState<AcademyState | null>(null);
   const [medicalWorkspace, setMedicalWorkspace] =
     useState<MedicalWorkspaceData>(EMPTY_MEDICAL_WORKSPACE);
-  const [teamMapping, setTeamMapping] = useState<TeamMapping>({
-    uuidByAgeGroup: {},
-    ageGroupByUuid: {},
-    uuidByTeamId: {},
-    teamNameByUuid: {},
-    ageGroupLabelByUuid: {},
-  });
+  const [teamMapping, setTeamMapping] = useState<TeamMapping>(EMPTY_TEAM_MAPPING);
   const [themeMapping, setThemeMapping] = useState<ThemeMapping>({
     uuidByFrontendId: {},
     frontendIdByUuid: {},
@@ -265,6 +275,7 @@ export default function HomePage() {
           loadedUserIdRef.current = userId;
           dbRoleRef.current = "medical";
           setState(null);
+          setTeamMapping(EMPTY_TEAM_MAPPING);
           setSessionCtx({
             user: {
               id: userId,
@@ -276,27 +287,36 @@ export default function HomePage() {
             clubId,
             clubName,
             dbRole,
+            assignedTeamIds: [],
+            assignedTeamNames: [],
           });
           setSection("medical");
           await refreshMedicalData(clubId);
           return;
         }
 
+        let assignedTeamIds: AgeGroup[] = [];
+        let assignedTeamNames: string[] = [];
         let assignedTeamId: AgeGroup | undefined;
         let assignedTeamName: string | undefined;
+
         if (dbRole === "trainer") {
           const { data: staffRows } = await supabase
             .from("team_staff")
             .select("team_id")
+            .eq("club_id", clubId)
             .eq("user_id", userId);
 
-          const teamIds = (staffRows ?? []).map((row) => String(row.team_id));
-          if (teamIds.length > 0) {
+          const uniqueTeamIds = Array.from(
+            new Set((staffRows ?? []).map((row) => String(row.team_id)))
+          );
+
+          if (uniqueTeamIds.length > 0) {
             const { data: teamRows } = await supabase
               .from("teams")
               .select("id, age_group, name")
               .eq("club_id", clubId)
-              .in("id", teamIds);
+              .in("id", uniqueTeamIds);
 
             const sortedTeams = [
               ...((teamRows ?? []) as Array<{
@@ -306,14 +326,15 @@ export default function HomePage() {
               }>),
             ].sort((a, b) => compareTeamLabels(a.name, b.name, a.age_group, b.age_group));
 
-            if (sortedTeams.length > 0) {
-              assignedTeamId = String(sortedTeams[0].id);
-              assignedTeamName =
-                sortedTeams[0].name || sortedTeams[0].age_group || "Ploeg";
-            }
+            assignedTeamIds = sortedTeams.map((t) => String(t.id));
+            assignedTeamNames = sortedTeams.map(
+              (t) => t.name || t.age_group || "Ploeg"
+            );
+            assignedTeamId = assignedTeamIds[0];
+            assignedTeamName = assignedTeamNames[0];
           }
 
-          if (!assignedTeamId) {
+          if (assignedTeamIds.length === 0) {
             loadedUserIdRef.current = userId;
             dbRoleRef.current = dbRole;
             setSessionCtx({
@@ -327,6 +348,8 @@ export default function HomePage() {
               clubId,
               clubName,
               dbRole,
+              assignedTeamIds: [],
+              assignedTeamNames: [],
             });
             setBlockedMessage(
               "Je account is gekoppeld aan de club, maar nog niet aan een ploeg toegewezen. Vraag je clubbeheerder om je aan je ploeg te koppelen."
@@ -350,6 +373,8 @@ export default function HomePage() {
           clubId,
           clubName,
           dbRole,
+          assignedTeamIds,
+          assignedTeamNames,
           assignedTeamName,
         });
         setSection(appRole === "tvjo" ? "dashboard" : "attendance");
@@ -364,7 +389,6 @@ export default function HomePage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      // Verwijder eventueel oude demo-resten uit localStorage
       window.localStorage.removeItem("cap_academy_user_v2");
       window.localStorage.removeItem("cap_academy_state_v2");
     }
@@ -395,6 +419,7 @@ export default function HomePage() {
         dbRoleRef.current = null;
         setSessionCtx(null);
         setState(null);
+        setTeamMapping(EMPTY_TEAM_MAPPING);
         setMedicalWorkspace(EMPTY_MEDICAL_WORKSPACE);
         setBlockedMessage(null);
         setDbError(null);
@@ -423,6 +448,11 @@ export default function HomePage() {
   const canAccessMedicalCases =
     sessionCtx?.dbRole === "club_admin" || sessionCtx?.dbRole === "medical";
 
+  const trainerTeamIdSet = useMemo(() => {
+    if (!sessionCtx || sessionCtx.dbRole !== "trainer") return null;
+    return new Set(sessionCtx.assignedTeamIds);
+  }, [sessionCtx]);
+
   const assignedTeamLabel = useMemo(() => {
     if (sessionCtx?.assignedTeamName) return sessionCtx.assignedTeamName;
     if (user?.teamId && state) {
@@ -433,17 +463,21 @@ export default function HomePage() {
 
   const scopedPlayers = useMemo(() => {
     if (!state || !user) return [];
-    return user.role === "trainer" && user.teamId
-      ? state.players.filter((p) => p.teamId === user.teamId)
-      : state.players;
-  }, [state, user]);
+    if (user.role === "trainer" && trainerTeamIdSet) {
+      return state.players.filter((p) =>
+        getPlayerTeamUuids(p, teamMapping).some((tid) => trainerTeamIdSet.has(tid))
+      );
+    }
+    return state.players;
+  }, [state, user, trainerTeamIdSet, teamMapping]);
 
   const scopedTrainings = useMemo(() => {
     if (!state || !user) return [];
-    return user.role === "trainer" && user.teamId
-      ? state.trainings.filter((t) => t.teamId === user.teamId)
-      : state.trainings;
-  }, [state, user]);
+    if (user.role === "trainer" && trainerTeamIdSet) {
+      return state.trainings.filter((t) => trainerTeamIdSet.has(t.teamId));
+    }
+    return state.trainings;
+  }, [state, user, trainerTeamIdSet]);
 
   const scopedInjuryCount = useMemo(() => {
     return scopedPlayers.filter((p) => Boolean(p.injuryNote)).length;
@@ -544,7 +578,6 @@ export default function HomePage() {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !state || !sessionCtx) return;
 
-    // Optimistisch bijwerken voor directe feedback langs het veld
     const targetTraining = state.trainings.find((t) => t.id === trainingId);
     const teamUuid = targetTraining
       ? resolveTeamUuid(targetTraining.teamId, teamMapping)
@@ -587,6 +620,22 @@ export default function HomePage() {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !sessionCtx) return;
     void runDbMutation(() => deletePlayerInDb(supabase, sessionCtx.clubId, playerId));
+  };
+
+  const handleLinkPlayerToTeam = (teamId: AgeGroup, playerId: string) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() =>
+      linkPlayerToTeamInDb(supabase, sessionCtx.clubId, teamMapping, teamId, playerId)
+    );
+  };
+
+  const handleUnlinkPlayerFromTeam = (teamId: AgeGroup, playerId: string) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) return;
+    void runDbMutation(() =>
+      unlinkPlayerFromTeamInDb(supabase, sessionCtx.clubId, teamMapping, teamId, playerId)
+    );
   };
 
   const handleCreateTraining = async (input: {
@@ -646,7 +695,6 @@ export default function HomePage() {
     if (!supabase) {
       throw new Error("Supabase-configuratie ontbreekt.");
     }
-    // Tabblad synchroon openen zodat Safari/Chrome popup-blockers niet ingrijpen
     const win = window.open("", "_blank");
     try {
       const signedUrl = await getTrainingAttachmentSignedUrl(supabase, storagePath, 300);
@@ -704,7 +752,8 @@ export default function HomePage() {
 
   const handleAddEvaluation = (
     playerId: string,
-    evalInput: Omit<PlayerEvaluation, "id" | "date">
+    evalInput: Omit<PlayerEvaluation, "id" | "date">,
+    teamId?: AgeGroup
   ) => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !sessionCtx || !state) return;
@@ -716,7 +765,8 @@ export default function HomePage() {
         teamMapping,
         state,
         playerId,
-        evalInput
+        evalInput,
+        teamId
       )
     );
   };
@@ -744,6 +794,7 @@ export default function HomePage() {
     dbRoleRef.current = null;
     setSessionCtx(null);
     setState(null);
+    setTeamMapping(EMPTY_TEAM_MAPPING);
     setMedicalWorkspace(EMPTY_MEDICAL_WORKSPACE);
     setBlockedMessage(null);
     setAuthError(null);
@@ -889,6 +940,8 @@ export default function HomePage() {
               ? "Medische werkruimte"
               : user.role === "tvjo"
               ? "Overzicht"
+              : sessionCtx.assignedTeamIds.length > 1
+              ? "Jouw ploegen"
               : "Huidig Team"}
           </div>
           <div className="text-xs font-bold text-white mt-0.5 truncate">
@@ -896,8 +949,15 @@ export default function HomePage() {
               ? "Kine & Return-to-Play"
               : user.role === "tvjo"
               ? "Clubbrede Opleiding"
+              : sessionCtx.assignedTeamIds.length > 1
+              ? `${sessionCtx.assignedTeamIds.length} ploegen · ${scopedPlayers.length} unieke spelers`
               : `${assignedTeamLabel} · ${scopedPlayers.length} Spelers`}
           </div>
+          {sessionCtx.dbRole === "trainer" && sessionCtx.assignedTeamNames.length > 1 && (
+            <div className="text-[10px] text-emerald-400/90 mt-0.5 truncate">
+              {sessionCtx.assignedTeamNames.join(", ")}
+            </div>
+          )}
           <div className="text-[10px] text-slate-400 mt-0.5 truncate">
             {user.name} ·{" "}
             {sessionCtx.dbRole === "medical"
@@ -1124,7 +1184,17 @@ export default function HomePage() {
         ) : (
           <TrainerView
             state={state}
-            lockedTeamId={user.role === "trainer" ? user.teamId : undefined}
+            teamMapping={teamMapping}
+            lockedTeamId={
+              user.role === "trainer" && sessionCtx.assignedTeamIds.length === 1
+                ? sessionCtx.assignedTeamIds[0]
+                : undefined
+            }
+            allowedTeamIds={
+              user.role === "trainer" && sessionCtx.assignedTeamIds.length > 1
+                ? sessionCtx.assignedTeamIds
+                : undefined
+            }
             activeTab={section}
             onTabChange={handleSelectSection}
             onAttendanceChange={handleAttendanceChange}
@@ -1134,6 +1204,8 @@ export default function HomePage() {
             onOpenAttachment={handleOpenTrainingAttachment}
             onSavePlayer={handleSavePlayer}
             onDeletePlayer={handleDeletePlayer}
+            onLinkPlayerToTeam={handleLinkPlayerToTeam}
+            onUnlinkPlayerFromTeam={handleUnlinkPlayerFromTeam}
             onLogMatch={handleLogMatch}
             onUpdateMatch={handleUpdateMatch}
             onDeleteMatch={handleDeleteMatch}

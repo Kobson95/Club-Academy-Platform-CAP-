@@ -15,6 +15,7 @@ import {
   Star,
   Trash2,
   Trophy,
+  UserMinus,
   UserPlus,
   Users,
   X,
@@ -63,6 +64,24 @@ type FilterStatus = "all" | "present" | "injury" | "school_sick";
 type SquadFilter = "all" | PlayerPosition | "injury" | "promotion";
 type SquadSort = "jersey" | "name" | "minutes" | "growth";
 
+type PlayerWithMultiTeam = Player & {
+  teamIds?: string[];
+  primaryTeamId?: string;
+};
+
+type MatchStatLite = {
+  playerId: string;
+  starter?: boolean;
+  minutes?: number;
+  goals: number;
+  assists: number;
+};
+
+type ExtendedMatchRecord = MatchRecord & {
+  isHome?: boolean;
+  stats?: MatchStatLite[];
+};
+
 export interface PlayerSavePayload {
   id?: string;
   teamId: AgeGroup;
@@ -88,6 +107,8 @@ interface Props {
   lockedTeamId?: AgeGroup;
   activeTab?: TrainerSection;
   onTabChange?: (tab: TrainerSection) => void;
+  /** Optionele koppeltabel uit public.team_players: teamUuid -> playerUuid[] */
+  teamPlayerIdsByTeam?: Record<string, string[]>;
   onAttendanceChange: (
     trainingId: string,
     playerId: string,
@@ -109,6 +130,10 @@ interface Props {
   onOpenAttachment?: (pathOrUrl: string, fileName: string) => void | Promise<void>;
   onSavePlayer?: (input: PlayerSavePayload) => void;
   onDeletePlayer?: (playerId: string) => void;
+  /** Optioneel: verwijdert enkel de koppeling uit public.team_players (veilig voor dubbelspelers) */
+  onRemovePlayerFromTeam?: (teamId: AgeGroup, playerId: string) => void;
+  /** Optioneel: koppelt een bestaande speler als extra kernspeler in public.team_players */
+  onAddExistingPlayerToTeam?: (teamId: AgeGroup, playerId: string) => void;
   onLogMatch: (
     teamId: AgeGroup,
     opponent: string,
@@ -162,8 +187,7 @@ function getLatestEvalAverage(player: Player): string {
   if (player.evaluations.length === 0) return "—";
   const last = player.evaluations[player.evaluations.length - 1];
   return (
-    (last.technical + last.tactical + last.physical + last.mental) /
-    4
+    (last.technical + last.tactical + last.physical + last.mental) / 4
   ).toFixed(1);
 }
 
@@ -175,11 +199,43 @@ function formatJerseyPrefix(jerseyNumber: number): string {
   return jerseyNumber > 0 ? `#${jerseyNumber} ` : "";
 }
 
+function getInitials(name: string): string {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+}
+
+function getPrimaryTeamId(player: Player): AgeGroup {
+  const ext = player as PlayerWithMultiTeam;
+  return (ext.primaryTeamId ?? player.teamId) as AgeGroup;
+}
+
+function isPlayerLinkedToTeam(
+  player: Player,
+  targetTeamId: string,
+  teamPlayerIdsByTeam?: Record<string, string[]>
+): boolean {
+  if (!targetTeamId) return false;
+  if (player.teamId === targetTeamId) return true;
+  const ext = player as PlayerWithMultiTeam;
+  if (ext.primaryTeamId === targetTeamId) return true;
+  if (Array.isArray(ext.teamIds) && ext.teamIds.includes(targetTeamId)) {
+    return true;
+  }
+  const linkedIds = teamPlayerIdsByTeam?.[targetTeamId];
+  return Array.isArray(linkedIds) ? linkedIds.includes(player.id) : false;
+}
+
 export function TrainerView({
   state,
   lockedTeamId,
   activeTab,
   onTabChange,
+  teamPlayerIdsByTeam,
   onAttendanceChange,
   onCreateTraining,
   onUpdateTraining,
@@ -187,6 +243,8 @@ export function TrainerView({
   onOpenAttachment,
   onSavePlayer,
   onDeletePlayer,
+  onRemovePlayerFromTeam,
+  onAddExistingPlayerToTeam,
   onLogMatch,
   onUpdateMatch,
   onDeleteMatch,
@@ -202,6 +260,7 @@ export function TrainerView({
   const [squadSearch, setSquadSearch] = useState("");
   const [squadFilter, setSquadFilter] = useState<SquadFilter>("all");
   const [squadSort, setSquadSort] = useState<SquadSort>("jersey");
+  const [linkPlayerId, setLinkPlayerId] = useState("");
   const [savedBanner, setSavedBanner] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -224,9 +283,27 @@ export function TrainerView({
   const activeTeamName = team?.name ?? "Ploeg";
 
   const players = useMemo(
-    () => state.players.filter((p) => p.teamId === activeTeamId),
-    [state.players, activeTeamId]
+    () =>
+      state.players.filter((p) =>
+        isPlayerLinkedToTeam(p, activeTeamId, teamPlayerIdsByTeam)
+      ),
+    [state.players, activeTeamId, teamPlayerIdsByTeam]
   );
+
+  const linkablePlayers = useMemo(
+    () =>
+      state.players
+        .filter((p) => !isPlayerLinkedToTeam(p, activeTeamId, teamPlayerIdsByTeam))
+        .sort((a, b) => a.name.localeCompare(b.name, "nl", { sensitivity: "base" })),
+    [state.players, activeTeamId, teamPlayerIdsByTeam]
+  );
+
+  const getPrimaryTeamName = (player: Player): string | undefined => {
+    const primaryId = getPrimaryTeamId(player);
+    if (primaryId === activeTeamId) return undefined;
+    return state.teams.find((t) => t.id === primaryId)?.name ?? "andere ploeg";
+  };
+
   const teamTrainings = useMemo(
     () => state.trainings.filter((t) => t.teamId === activeTeamId),
     [state.trainings, activeTeamId]
@@ -246,7 +323,9 @@ export function TrainerView({
   };
 
   const presentRecords = activeTraining
-    ? activeTraining.records.filter((r) => r.status === "present")
+    ? activeTraining.records.filter(
+        (r) => r.status === "present" && players.some((p) => p.id === r.playerId)
+      )
     : [];
   const presentCount = presentRecords.length;
   const attendancePct =
@@ -310,7 +389,7 @@ export function TrainerView({
     });
 
     return [...list].sort((a, b) => {
-      if (squadSort === "name") return a.name.localeCompare(b.name);
+      if (squadSort === "name") return a.name.localeCompare(b.name, "nl");
       if (squadSort === "minutes") {
         return (
           getPlayerMinutesPercentage(state, a.id) -
@@ -320,7 +399,10 @@ export function TrainerView({
       if (squadSort === "growth") {
         return getPlayerGrowthScore(b) - getPlayerGrowthScore(a);
       }
-      return a.jerseyNumber - b.jerseyNumber;
+      const jA = a.jerseyNumber > 0 ? a.jerseyNumber : 999;
+      const jB = b.jerseyNumber > 0 ? b.jerseyNumber : 999;
+      if (jA !== jB) return jA - jB;
+      return a.name.localeCompare(b.name, "nl", { sensitivity: "base" });
     });
   }, [players, squadSearch, squadFilter, squadSort, activeTraining, state]);
 
@@ -357,8 +439,9 @@ export function TrainerView({
       const rec = activeTraining?.records.find((r) => r.playerId === p.id);
       if (filterStatus === "present") return rec?.status === "present";
       if (filterStatus === "injury") return isPlayerInjured(p);
-      if (filterStatus === "school_sick")
+      if (filterStatus === "school_sick") {
         return rec?.status === "school" || rec?.status === "sick";
+      }
       return true;
     });
   }, [players, searchQuery, filterStatus, activeTraining]);
@@ -373,6 +456,21 @@ export function TrainerView({
   const [pInjuryNote, setPInjuryNote] = useState("");
   const [pPromotionReady, setPPromotionReady] = useState(false);
   const [confirmDeletePlayer, setConfirmDeletePlayer] = useState(false);
+  const [confirmUnlinkPlayer, setConfirmUnlinkPlayer] = useState(false);
+
+  const editingPlayer = useMemo(
+    () =>
+      editingPlayerId
+        ? state.players.find((p) => p.id === editingPlayerId)
+        : undefined,
+    [editingPlayerId, state.players]
+  );
+  const isEditingDualPlayer = Boolean(
+    editingPlayer && getPrimaryTeamId(editingPlayer) !== activeTeamId
+  );
+  const editingPrimaryTeamName = editingPlayer
+    ? getPrimaryTeamName(editingPlayer) ?? activeTeamName
+    : activeTeamName;
 
   const openCreatePlayerModal = () => {
     const maxJersey = players.reduce(
@@ -387,6 +485,7 @@ export function TrainerView({
     setPInjuryNote("");
     setPPromotionReady(false);
     setConfirmDeletePlayer(false);
+    setConfirmUnlinkPlayer(false);
     setPlayerModalOpen(true);
   };
 
@@ -399,15 +498,17 @@ export function TrainerView({
     setPInjuryNote(player.injuryNote ?? "");
     setPPromotionReady(Boolean(player.promotionReady));
     setConfirmDeletePlayer(false);
+    setConfirmUnlinkPlayer(false);
     setPlayerModalOpen(true);
   };
 
   const handlePlayerFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSavePlayer || !pName.trim() || !activeTeamId) return;
+    // Trigger-veilig: bij bewerken altijd de originele hoofdploeg bewaren
     onSavePlayer({
       id: editingPlayerId ?? undefined,
-      teamId: activeTeamId,
+      teamId: editingPlayer ? getPrimaryTeamId(editingPlayer) : activeTeamId,
       name: pName.trim(),
       jerseyNumber: Math.max(0, Math.min(99, Number(pJersey) || 0)),
       position: pPosition,
@@ -424,11 +525,38 @@ export function TrainerView({
   };
 
   const handleConfirmDeletePlayer = () => {
-    if (!editingPlayerId || !onDeletePlayer) return;
+    if (!editingPlayerId || !onDeletePlayer || isEditingDualPlayer) return;
     onDeletePlayer(editingPlayerId);
     setPlayerModalOpen(false);
     setConfirmDeletePlayer(false);
     showToast("Speler verwijderd uit de kern");
+  };
+
+  const handleConfirmUnlinkPlayer = () => {
+    if (
+      !editingPlayerId ||
+      !onRemovePlayerFromTeam ||
+      !activeTeamId ||
+      !isEditingDualPlayer
+    ) {
+      return;
+    }
+    onRemovePlayerFromTeam(activeTeamId, editingPlayerId);
+    setPlayerModalOpen(false);
+    setConfirmUnlinkPlayer(false);
+    showToast(`Speler losgekoppeld van ${activeTeamName}`);
+  };
+
+  const handleLinkExistingPlayer = () => {
+    if (!onAddExistingPlayerToTeam || !activeTeamId || !linkPlayerId) return;
+    const found = state.players.find((p) => p.id === linkPlayerId);
+    onAddExistingPlayerToTeam(activeTeamId, linkPlayerId);
+    setLinkPlayerId("");
+    showToast(
+      found
+        ? `${found.name} gekoppeld als dubbelspeler`
+        : `Speler gekoppeld aan ${activeTeamName}`
+    );
   };
 
   // Snelle blessure-melding op tab Medisch
@@ -442,7 +570,7 @@ export function TrainerView({
     if (!found) return;
     onSavePlayer({
       id: found.id,
-      teamId: found.teamId,
+      teamId: getPrimaryTeamId(found),
       name: found.name,
       jerseyNumber: found.jerseyNumber,
       position: found.position,
@@ -459,7 +587,7 @@ export function TrainerView({
     if (!onSavePlayer) return;
     onSavePlayer({
       id: player.id,
-      teamId: player.teamId,
+      teamId: getPrimaryTeamId(player),
       name: player.name,
       jerseyNumber: player.jerseyNumber,
       position: player.position,
@@ -491,10 +619,11 @@ export function TrainerView({
   const [confirmDeleteMatchId, setConfirmDeleteMatchId] = useState<string | null>(null);
 
   const openEditMatch = (match: MatchRecord) => {
+    const ext = match as ExtendedMatchRecord;
     setEditingMatchId(match.id);
     setMDate(match.date);
     setMOpponent(match.opponent);
-    setMIsHome(match.isHome ?? true);
+    setMIsHome(ext.isHome ?? true);
     setMScoreFor(match.scoreFor);
     setMScoreAgainst(match.scoreAgainst);
     setConfirmDeleteMatchId(null);
@@ -536,6 +665,7 @@ export function TrainerView({
   const [phy, setPhy] = useState(latestEval?.physical ?? 3);
   const [men, setMen] = useState(latestEval?.mental ?? 3);
   const [focusPoint, setFocusPoint] = useState(latestEval?.focusPoint ?? "");
+  const [evalNotes, setEvalNotes] = useState("");
   const [evalSavedMsg, setEvalSavedMsg] = useState(false);
 
   const handleTeamSwitch = (nextTeam: AgeGroup) => {
@@ -543,13 +673,18 @@ export function TrainerView({
     setEditSessionId(null);
     setEditingMatchId(null);
     setConfirmDeleteMatchId(null);
+    setConfirmDeletePlayer(false);
+    setConfirmUnlinkPlayer(false);
     setFilterStatus("all");
     setSearchQuery("");
     setSquadSearch("");
     setSquadFilter("all");
+    setLinkPlayerId("");
     setQuickInjuryPlayerId("");
     setQuickInjuryNote("");
-    const nextPlayers = state.players.filter((p) => p.teamId === nextTeam);
+    const nextPlayers = state.players.filter((p) =>
+      isPlayerLinkedToTeam(p, nextTeam, teamPlayerIdsByTeam)
+    );
     setStarterIds(nextPlayers.slice(0, 11).map((p) => p.id));
     setGoalScorerId("");
     setAssistProviderId("");
@@ -570,6 +705,7 @@ export function TrainerView({
       setMen(3);
       setFocusPoint("");
     }
+    setEvalNotes("");
   };
 
   const selectPlayer = (id: string) => {
@@ -581,6 +717,7 @@ export function TrainerView({
     setPhy(last?.physical ?? 3);
     setMen(last?.mental ?? 3);
     setFocusPoint(last?.focusPoint ?? "");
+    setEvalNotes("");
   };
 
   const handleRpeColor = (val: number, active: boolean, passed: boolean) => {
@@ -590,12 +727,15 @@ export function TrainerView({
       return "bg-[#E11D48] text-white font-bold shadow-sm";
     }
     if (passed) {
-      if (val <= 4)
+      if (val <= 4) {
         return "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300";
-      if (val <= 6)
+      }
+      if (val <= 6) {
         return "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200";
-      if (val === 7)
+      }
+      if (val === 7) {
         return "bg-amber-100/80 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200";
+      }
       return "bg-rose-100/80 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200";
     }
     return "bg-slate-50 dark:bg-slate-800/70 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200/70 dark:border-slate-700/60";
@@ -661,8 +801,9 @@ export function TrainerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!lockedTeamId && state.teams.length > 1 && (
-            state.teams.length > 5 ? (
+          {!lockedTeamId &&
+            state.teams.length > 1 &&
+            (state.teams.length > 5 ? (
               <select
                 aria-label="Selecteer ploeg"
                 value={team.id}
@@ -692,8 +833,7 @@ export function TrainerView({
                   </button>
                 ))}
               </div>
-            )
-          )}
+            ))}
 
           {onSavePlayer &&
             (tab === "dashboard" || tab === "squad" || tab === "attendance") && (
@@ -806,7 +946,8 @@ export function TrainerView({
               {themeCoveragePct}%
             </div>
             <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
-              {coveredCount}/{categoryThemes.length} thema&apos;s ({resolvedThemeCategory})
+              {coveredCount}/{categoryThemes.length} thema&apos;s (
+              {resolvedThemeCategory})
             </div>
           </div>
         </div>
@@ -889,11 +1030,7 @@ export function TrainerView({
                         AVATAR_COLORS[player.position] ?? AVATAR_COLORS.MID
                       }`}
                     >
-                      {player.name
-                        .split(" ")
-                        .map((n) => n[0])
-                        .slice(0, 2)
-                        .join("")}
+                      {getInitials(player.name)}
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-semibold truncate">
@@ -922,52 +1059,16 @@ export function TrainerView({
       {/* TAB: SELECTIE & SPELERS */}
       {tab === "squad" && (
         <div className="space-y-5">
-          {/* Klikbare overzichtskaarten per linie & status */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
             {(
               [
-                {
-                  id: "all" as SquadFilter,
-                  label: "Totaal",
-                  count: players.length,
-                  accent: "border-t-emerald-500",
-                },
-                {
-                  id: "GK" as SquadFilter,
-                  label: "Doel (GK)",
-                  count: positionCounts.GK,
-                  accent: "border-t-amber-500",
-                },
-                {
-                  id: "DEF" as SquadFilter,
-                  label: "Verd. (DEF)",
-                  count: positionCounts.DEF,
-                  accent: "border-t-slate-400",
-                },
-                {
-                  id: "MID" as SquadFilter,
-                  label: "Midden (MID)",
-                  count: positionCounts.MID,
-                  accent: "border-t-indigo-500",
-                },
-                {
-                  id: "FWD" as SquadFilter,
-                  label: "Aanval (FWD)",
-                  count: positionCounts.FWD,
-                  accent: "border-t-emerald-400",
-                },
-                {
-                  id: "injury" as SquadFilter,
-                  label: "Blessure",
-                  count: injuredPlayers.length,
-                  accent: "border-t-rose-500",
-                },
-                {
-                  id: "promotion" as SquadFilter,
-                  label: "Doorstroom",
-                  count: promotionCount,
-                  accent: "border-t-sky-500",
-                },
+                { id: "all" as SquadFilter, label: "Totaal", count: players.length, accent: "border-t-emerald-500" },
+                { id: "GK" as SquadFilter, label: "Doel (GK)", count: positionCounts.GK, accent: "border-t-amber-500" },
+                { id: "DEF" as SquadFilter, label: "Verd. (DEF)", count: positionCounts.DEF, accent: "border-t-slate-400" },
+                { id: "MID" as SquadFilter, label: "Midden (MID)", count: positionCounts.MID, accent: "border-t-indigo-500" },
+                { id: "FWD" as SquadFilter, label: "Aanval (FWD)", count: positionCounts.FWD, accent: "border-t-emerald-400" },
+                { id: "injury" as SquadFilter, label: "Blessure", count: injuredPlayers.length, accent: "border-t-rose-500" },
+                { id: "promotion" as SquadFilter, label: "Doorstroom", count: promotionCount, accent: "border-t-sky-500" },
               ] as const
             ).map((card) => {
               const active = squadFilter === card.id;
@@ -994,7 +1095,6 @@ export function TrainerView({
           </div>
 
           <div className="glass-card overflow-hidden">
-            {/* Toolbar */}
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <div className="flex items-center gap-2">
@@ -1012,6 +1112,32 @@ export function TrainerView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {onAddExistingPlayerToTeam && linkablePlayers.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Koppel bestaande speler"
+                      value={linkPlayerId}
+                      onChange={(e) => setLinkPlayerId(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs max-w-[200px]"
+                    >
+                      <option value="">Bestaande speler koppelen...</option>
+                      {linkablePlayers.map((lp) => (
+                        <option key={lp.id} value={lp.id}>
+                          {lp.name} ({getPrimaryTeamName(lp) ?? "club"})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!linkPlayerId}
+                      onClick={handleLinkExistingPlayer}
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-xs font-bold transition"
+                    >
+                      Koppel
+                    </button>
+                  </div>
+                )}
+
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1036,7 +1162,6 @@ export function TrainerView({
               </div>
             </div>
 
-            {/* Tabel (compact + vastgepinde Beheren-kolom) */}
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead>
@@ -1061,11 +1186,7 @@ export function TrainerView({
                     const avgPop = getLatestEvalAverage(p);
                     const focus =
                       p.evaluations[p.evaluations.length - 1]?.focusPoint || "";
-                    const initials = p.name
-                      .split(" ")
-                      .map((n) => n[0])
-                      .slice(0, 2)
-                      .join("");
+                    const primaryTeamName = getPrimaryTeamName(p);
 
                     return (
                       <tr
@@ -1086,11 +1207,19 @@ export function TrainerView({
                                 AVATAR_COLORS[p.position] ?? AVATAR_COLORS.MID
                               }`}
                             >
-                              {initials}
+                              {getInitials(p.name)}
                             </div>
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white text-xs whitespace-nowrap">
                                 <span>{p.name}</span>
+                                {primaryTeamName && (
+                                  <span
+                                    title={`Hoofdploeg: ${primaryTeamName}`}
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[9px] font-bold"
+                                  >
+                                    Dubbel
+                                  </span>
+                                )}
                                 {p.promotionReady && (
                                   <span
                                     title="Klaar voor doorstroom"
@@ -1102,7 +1231,9 @@ export function TrainerView({
                                 )}
                               </div>
                               <div className="text-[10px] text-slate-400 whitespace-nowrap">
-                                {team.name} · {p.minutesPlayedSeason} min
+                                {primaryTeamName
+                                  ? `Hoofdploeg: ${primaryTeamName} · ${p.minutesPlayedSeason} min`
+                                  : `${team.name} · ${p.minutesPlayedSeason} min`}
                               </div>
                             </div>
                           </div>
@@ -1220,7 +1351,7 @@ export function TrainerView({
                         <p className="text-xs text-slate-500">
                           Geen spelers gevonden voor deze zoekopdracht of filter.
                         </p>
-                        {squadFilter !== "all" || squadSearch ? (
+                        {(squadFilter !== "all" || squadSearch) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1231,7 +1362,7 @@ export function TrainerView({
                           >
                             Filters wissen
                           </button>
-                        ) : null}
+                        )}
                       </td>
                     </tr>
                   )}
@@ -1262,7 +1393,6 @@ export function TrainerView({
       {/* TAB: AANWEZIGHEID & RPE */}
       {tab === "attendance" && activeTraining && (
         <>
-          {/* Tijdlijn Trainingsblokken */}
           <div className="glass-card p-3.5 flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500 overflow-x-auto">
             {activeThemes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pr-3 border-r border-slate-200 dark:border-slate-700">
@@ -1284,9 +1414,7 @@ export function TrainerView({
                 )}
                 <span
                   className={
-                    idx === 0
-                      ? "w-2 h-2 rounded-full bg-[#10B981]"
-                      : "hidden"
+                    idx === 0 ? "w-2 h-2 rounded-full bg-[#10B981]" : "hidden"
                   }
                 />
                 <span className="text-slate-900 dark:text-white font-semibold">
@@ -1300,7 +1428,6 @@ export function TrainerView({
           </div>
 
           <div className="glass-card overflow-hidden">
-            {/* Toolbar */}
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Activity className="w-4 h-4 text-[#10B981]" />
@@ -1315,10 +1442,7 @@ export function TrainerView({
                     [
                       { id: "all", label: `Alle (${players.length})` },
                       { id: "present", label: `Aanwezig (${presentCount})` },
-                      {
-                        id: "injury",
-                        label: `Blessure (${injuredPlayers.length})`,
-                      },
+                      { id: "injury", label: `Blessure (${injuredPlayers.length})` },
                       { id: "school_sick", label: "Ziek / School" },
                     ] as Array<{ id: FilterStatus; label: string }>
                   ).map((opt) => (
@@ -1350,7 +1474,6 @@ export function TrainerView({
               </div>
             </div>
 
-            {/* Tabel */}
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead>
@@ -1379,11 +1502,7 @@ export function TrainerView({
                     };
                     const pct = getPlayerMinutesPercentage(state, p.id);
                     const isLow = pct < 50;
-                    const initials = p.name
-                      .split(" ")
-                      .map((n) => n[0])
-                      .slice(0, 2)
-                      .join("");
+                    const primaryTeamName = getPrimaryTeamName(p);
 
                     return (
                       <tr
@@ -1397,15 +1516,20 @@ export function TrainerView({
                                 AVATAR_COLORS[p.position] ?? AVATAR_COLORS.MID
                               }`}
                             >
-                              {initials}
+                              {getInitials(p.name)}
                             </div>
                             <div>
-                              <div className="font-semibold text-slate-900 dark:text-white text-xs whitespace-nowrap">
-                                {p.name}
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white text-xs whitespace-nowrap">
+                                <span>{p.name}</span>
+                                {primaryTeamName && (
+                                  <span className="px-1 py-0.5 rounded bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[9px] font-bold">
+                                    Dubbel
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono">
                                 {p.jerseyNumber > 0 ? `#${p.jerseyNumber} · ` : ""}
-                                {team.name}
+                                {primaryTeamName ?? team.name}
                                 {p.promotionReady ? " · ★ Doorstroom" : ""}
                               </div>
                             </div>
@@ -1442,12 +1566,9 @@ export function TrainerView({
                                   ? "Z"
                                   : "S";
                               let activeClass = "bg-[#059669] text-white";
-                              if (st === "injury")
-                                activeClass = "bg-[#BE123C] text-white";
-                              if (st === "sick")
-                                activeClass = "bg-amber-500 text-slate-950";
-                              if (st === "school")
-                                activeClass = "bg-[#1D4ED8] text-white";
+                              if (st === "injury") activeClass = "bg-[#BE123C] text-white";
+                              if (st === "sick") activeClass = "bg-amber-500 text-slate-950";
+                              if (st === "school") activeClass = "bg-[#1D4ED8] text-white";
 
                               return (
                                 <button
@@ -1552,8 +1673,8 @@ export function TrainerView({
 
                         <td className="py-2.5 px-3">
                           <span className="text-[11px] text-slate-600 dark:text-slate-400 block max-w-[145px] truncate">
-                            {p.evaluations[p.evaluations.length - 1]
-                              ?.focusPoint || "—"}
+                            {p.evaluations[p.evaluations.length - 1]?.focusPoint ||
+                              "—"}
                           </span>
                         </td>
 
@@ -1685,6 +1806,7 @@ export function TrainerView({
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {players.map((p) => {
                   const active = starterIds.includes(p.id);
+                  const isDual = Boolean(getPrimaryTeamName(p));
                   return (
                     <button
                       key={p.id}
@@ -1706,6 +1828,11 @@ export function TrainerView({
                         <span className="font-mono mr-1.5">#{p.jerseyNumber}</span>
                       )}
                       {p.name}
+                      {isDual && (
+                        <span className="ml-1 text-[9px] font-bold text-amber-600 dark:text-amber-400">
+                          (D)
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1720,6 +1847,7 @@ export function TrainerView({
                   <option value="">Doelpuntmaker (optioneel)</option>
                   {players.map((p) => (
                     <option key={p.id} value={p.id}>
+                      {formatJerseyPrefix(p.jerseyNumber)}
                       {p.name}
                     </option>
                   ))}
@@ -1732,6 +1860,7 @@ export function TrainerView({
                   <option value="">Assist (optioneel)</option>
                   {players.map((p) => (
                     <option key={p.id} value={p.id}>
+                      {formatJerseyPrefix(p.jerseyNumber)}
                       {p.name}
                     </option>
                   ))}
@@ -1798,9 +1927,6 @@ export function TrainerView({
                   Gespeelde wedstrijden ({teamMatches.length})
                 </h3>
               </div>
-              <span className="text-[11px] text-slate-400">
-                Verwijderen herrekent automatisch de speelminuten
-              </span>
             </div>
 
             {teamMatches.length === 0 ? (
@@ -1808,212 +1934,173 @@ export function TrainerView({
                 Nog geen wedstrijden geregistreerd voor {team.name}.
               </p>
             ) : (
-              <div className="space-y-2.5">
-                {teamMatches.map((m) => {
-                  const isHome = m.isHome ?? true;
-                  const matchDuration =
-                    m.durationMinutes ??
-                    m.durationMin ??
-                    team.seasonMinutesPerMatch;
-                  const outcome =
-                    m.scoreFor > m.scoreAgainst
-                      ? {
-                          label: "W",
-                          cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
-                        }
-                      : m.scoreFor === m.scoreAgainst
-                      ? {
-                          label: "G",
-                          cls: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300",
-                        }
-                      : {
-                          label: "V",
-                          cls: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300",
-                        };
-
-                  const scorers = (m.stats ?? [])
+              <div className="space-y-3">
+                {teamMatches.map((match) => {
+                  const ext = match as ExtendedMatchRecord;
+                  const stats = Array.isArray(ext.stats) ? ext.stats : [];
+                  const goalNames = stats
                     .filter((s) => s.goals > 0)
                     .map((s) => {
                       const n = getPlayerName(s.playerId);
                       return n ? (s.goals > 1 ? `${n} (${s.goals})` : n) : "";
                     })
                     .filter(Boolean);
-                  if (scorers.length === 0 && m.goalScorerId) {
-                    const fallback = getPlayerName(m.goalScorerId);
-                    if (fallback) scorers.push(fallback);
-                  }
-
-                  const assists = (m.stats ?? [])
+                  const assistNames = stats
                     .filter((s) => s.assists > 0)
                     .map((s) => {
                       const n = getPlayerName(s.playerId);
-                      return n
-                        ? s.assists > 1
-                          ? `${n} (${s.assists})`
-                          : n
-                        : "";
+                      return n ? (s.assists > 1 ? `${n} (${s.assists})` : n) : "";
                     })
                     .filter(Boolean);
-                  if (assists.length === 0 && m.assistProviderId) {
-                    const fallback = getPlayerName(m.assistProviderId);
-                    if (fallback) assists.push(fallback);
+                  const isEditing = editingMatchId === match.id;
+                  const isConfirmDelete = confirmDeleteMatchId === match.id;
+
+                  if (isEditing && onUpdateMatch) {
+                    return (
+                      <form
+                        key={match.id}
+                        onSubmit={handleSaveMatchEdit}
+                        className="p-4 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-3"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                          <input
+                            type="date"
+                            value={mDate}
+                            onChange={(e) => setMDate(e.target.value)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                          <input
+                            type="text"
+                            required
+                            value={mOpponent}
+                            onChange={(e) => setMOpponent(e.target.value)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                          <select
+                            value={mIsHome ? "home" : "away"}
+                            onChange={(e) => setMIsHome(e.target.value === "home")}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          >
+                            <option value="home">Thuis</option>
+                            <option value="away">Uit</option>
+                          </select>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={mScoreFor}
+                              onChange={(e) => setMScoreFor(Number(e.target.value))}
+                              className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-center font-bold"
+                            />
+                            <span className="font-bold text-xs">-</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={mScoreAgainst}
+                              onChange={(e) =>
+                                setMScoreAgainst(Number(e.target.value))
+                              }
+                              className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-center font-bold"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMatchId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                          >
+                            Annuleer
+                          </button>
+                          <button
+                            type="submit"
+                            className="px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
+                          >
+                            Opslaan
+                          </button>
+                        </div>
+                      </form>
+                    );
                   }
 
-                  const isEditing = editingMatchId === m.id;
-                  const confirming = confirmDeleteMatchId === m.id;
+                  const resultTone =
+                    match.scoreFor > match.scoreAgainst
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900"
+                      : match.scoreFor < match.scoreAgainst
+                      ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-900"
+                      : "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700";
 
                   return (
                     <div
-                      key={m.id}
-                      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-3.5"
+                      key={match.id}
+                      className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex flex-wrap items-center justify-between gap-3"
                     >
-                      {isEditing ? (
-                        <form onSubmit={handleSaveMatchEdit} className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                            <input
-                              type="date"
-                              value={mDate}
-                              onChange={(e) => setMDate(e.target.value)}
-                              className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                            />
-                            <input
-                              type="text"
-                              required
-                              value={mOpponent}
-                              onChange={(e) => setMOpponent(e.target.value)}
-                              className="sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium"
-                            />
-                            <select
-                              value={mIsHome ? "home" : "away"}
-                              onChange={(e) =>
-                                setMIsHome(e.target.value === "home")
-                              }
-                              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                            >
-                              <option value="home">Thuis</option>
-                              <option value="away">Uit</option>
-                            </select>
-                            <div className="sm:col-span-3 flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                min={0}
-                                value={mScoreFor}
-                                onChange={(e) =>
-                                  setMScoreFor(Number(e.target.value))
-                                }
-                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-center font-bold"
-                              />
-                              <span className="text-xs font-bold">-</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={mScoreAgainst}
-                                onChange={(e) =>
-                                  setMScoreAgainst(Number(e.target.value))
-                                }
-                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-center font-bold"
-                              />
-                            </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500">
+                            <Calendar className="w-3 h-3" /> {match.date}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">
+                            {ext.isHome === false ? "Uit" : "Thuis"} vs{" "}
+                            {match.opponent}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-xs font-bold tabular-nums ${resultTone}`}
+                          >
+                            {match.scoreFor} - {match.scoreAgainst}
+                          </span>
+                        </div>
+                        {(goalNames.length > 0 || assistNames.length > 0) && (
+                          <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                            {goalNames.length > 0 && (
+                              <span>Goals: {goalNames.join(", ")}</span>
+                            )}
+                            {assistNames.length > 0 && (
+                              <span>Assists: {assistNames.join(", ")}</span>
+                            )}
                           </div>
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setEditingMatchId(null)}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                            >
-                              Annuleer
-                            </button>
-                            <button
-                              type="submit"
-                              className="px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-xs font-bold"
-                            >
-                              Opslaan
-                            </button>
-                          </div>
-                        </form>
-                      ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span
-                              className={`w-7 h-7 rounded-lg text-xs font-extrabold flex items-center justify-center shrink-0 ${outcome.cls}`}
-                            >
-                              {outcome.label}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2 text-sm">
-                                <span className="font-bold text-slate-900 dark:text-white">
-                                  {isHome
-                                    ? `${team.name} – ${m.opponent}`
-                                    : `${m.opponent} – ${team.name}`}
-                                </span>
-                                <span className="px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-extrabold tabular-nums">
-                                  {m.scoreFor} - {m.scoreAgainst}
-                                </span>
-                                <span className="text-[11px] text-slate-500 font-medium">
-                                  {isHome ? "Thuis" : "Uit"}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
-                                <span className="inline-flex items-center gap-1">
-                                  <Calendar className="w-3 h-3" /> {m.date} ·{" "}
-                                  {matchDuration} min
-                                </span>
-                                {scorers.length > 0 && (
-                                  <span>Goals: {scorers.join(", ")}</span>
-                                )}
-                                {assists.length > 0 && (
-                                  <span>Assists: {assists.join(", ")}</span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
+                        )}
+                      </div>
 
-                          <div className="flex items-center gap-1.5">
-                            {onUpdateMatch && (
+                      <div className="flex items-center gap-1.5">
+                        {onUpdateMatch && (
+                          <button
+                            type="button"
+                            onClick={() => openEditMatch(match)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:border-emerald-400 transition"
+                          >
+                            <Pencil className="w-3 h-3" /> Bewerk
+                          </button>
+                        )}
+                        {onDeleteMatch &&
+                          (isConfirmDelete ? (
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => openEditMatch(m)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:border-emerald-400 transition"
+                                onClick={() => handleConfirmDeleteMatch(match.id)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
                               >
-                                <Pencil className="w-3 h-3 text-emerald-600" />{" "}
-                                Bewerk
+                                Wissen
                               </button>
-                            )}
-                            {onDeleteMatch &&
-                              (confirming ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleConfirmDeleteMatch(m.id)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-                                  >
-                                    Zeker wissen?
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmDeleteMatchId(null)
-                                    }
-                                    className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                                  >
-                                    Annuleer
-                                  </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteMatchId(m.id)}
-                                  title="Wedstrijd verwijderen"
-                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              ))}
-                          </div>
-                        </div>
-                      )}
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMatchId(null)}
+                                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                              >
+                                Nee
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMatchId(match.id)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition"
+                              title="Verwijder wedstrijd"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ))}
+                      </div>
                     </div>
                   );
                 })}
@@ -2027,7 +2114,7 @@ export function TrainerView({
       {tab === "pop" && !activePlayer && (
         <div className="glass-card p-8 text-center space-y-3">
           <p className="text-sm text-slate-500">
-            Er zijn nog geen spelers in {team.name} om een POP-evaluatie op te maken.
+            Nog geen spelers in {team.name} om een POP-evaluatie op te maken.
           </p>
           {onSavePlayer && (
             <button
@@ -2043,16 +2130,16 @@ export function TrainerView({
 
       {/* TAB: POP EVALUATIES */}
       {tab === "pop" && activePlayer && (
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="glass-card p-6 space-y-5">
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-                Speler kiezen
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="glass-card p-5 space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                Kies speler
               </label>
               <select
                 value={activePlayer.id}
                 onChange={(e) => selectPlayer(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold"
               >
                 {players.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -2063,134 +2150,178 @@ export function TrainerView({
               </select>
             </div>
 
-            <div className="space-y-3.5">
-              {[
-                { label: "Technisch", val: tech, set: setTech },
-                { label: "Tactisch", val: tac, set: setTac },
-                { label: "Fysiek", val: phy, set: setPhy },
-                { label: "Mentaal", val: men, set: setMen },
-              ].map((item) => (
-                <div
-                  key={item.label}
-                  className="flex items-center justify-between gap-3"
-                >
-                  <span className="text-sm font-medium w-24">{item.label}</span>
-                  <div className="grid grid-cols-5 gap-1.5 flex-1">
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => item.set(n)}
-                        className={`py-2 rounded-xl text-xs font-bold transition ${
-                          item.val === n
-                            ? "bg-[#059669] text-white"
-                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                        }`}
-                      >
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1.5">
-                Concreet werkpunt voor komende weken
-              </label>
-              <input
-                type="text"
-                value={focusPoint}
-                onChange={(e) => setFocusPoint(e.target.value)}
-                placeholder="Bijv. Scannen voor de balaanname"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
-              />
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  onAddEvaluation(activePlayer.id, {
-                    technical: tech,
-                    tactical: tac,
-                    physical: phy,
-                    mental: men,
-                    focusPoint: focusPoint.trim() || "Algemeen ontwikkelpunt",
-                  });
-                  setEvalSavedMsg(true);
-                  setTimeout(() => setEvalSavedMsg(false), 2500);
-                }}
-                className="flex-1 py-3 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
-              >
-                Nieuwe evaluatie opslaan
-              </button>
-              {evalSavedMsg && (
-                <span className="text-xs font-semibold text-emerald-600">
-                  Toegevoegd!
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-sm">{activePlayer.name}</span>
+                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {getLatestEvalAverage(activePlayer)}/5
                 </span>
-              )}
-            </div>
-          </div>
-
-          <div className="glass-card p-6 space-y-4">
-            <div>
-              <h3 className="font-bold text-lg">{activePlayer.name}</h3>
-              <p className="text-xs text-slate-500">
-                Groeicurve:{" "}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {activePlayer.position} · Groei:{" "}
                 <strong className="text-emerald-600 dark:text-emerald-400">
                   +{getPlayerGrowthScore(activePlayer).toFixed(2)}
-                </strong>{" "}
-                · {activePlayer.evaluations.length} evaluaties
-              </p>
+                </strong>
+                {getPrimaryTeamName(activePlayer) && (
+                  <span> · Hoofdploeg: {getPrimaryTeamName(activePlayer)}</span>
+                )}
+              </div>
             </div>
 
-            <div className="h-60 w-full">
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <RadarChart data={radarData}>
                   <PolarGrid />
-                  <PolarAngleAxis dataKey="pillar" tick={{ fontSize: 12 }} />
-                  <PolarRadiusAxis
-                    domain={[0, 5]}
-                    tick={false}
-                    axisLine={false}
-                  />
+                  <PolarAngleAxis dataKey="pillar" tick={{ fontSize: 11 }} />
+                  <PolarRadiusAxis domain={[0, 5]} tickCount={6} />
                   <Radar
+                    name={activePlayer.name}
                     dataKey="score"
                     stroke="#059669"
                     fill="#10B981"
-                    fillOpacity={0.3}
+                    fillOpacity={0.35}
                   />
                 </RadarChart>
               </ResponsiveContainer>
             </div>
+          </div>
 
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Evaluatiehistoriek
+          <div className="lg:col-span-2 space-y-6">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onAddEvaluation(activePlayer.id, {
+                  technical: tech,
+                  tactical: tac,
+                  physical: phy,
+                  mental: men,
+                  focusPoint: focusPoint.trim() || "Algemene ontwikkeling",
+                  notes: evalNotes.trim() || undefined,
+                });
+                setEvalNotes("");
+                setEvalSavedMsg(true);
+                setTimeout(() => setEvalSavedMsg(false), 3000);
+              }}
+              className="glass-card p-6 space-y-4"
+            >
+              <h2 className="font-bold text-base">
+                Nieuwe POP-evaluatie — {activePlayer.name}
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {(
+                  [
+                    { label: "Technisch", value: tech, setter: setTech },
+                    { label: "Tactisch", value: tac, setter: setTac },
+                    { label: "Fysiek", value: phy, setter: setPhy },
+                    { label: "Mentaal", value: men, setter: setMen },
+                  ] as const
+                ).map((item) => (
+                  <div key={item.label} className="space-y-1.5">
+                    <div className="flex justify-between text-xs font-semibold">
+                      <span>{item.label}</span>
+                      <span className="tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {item.value} / 5
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={item.value}
+                      onChange={(e) => item.setter(Number(e.target.value))}
+                      className="w-full accent-[#059669]"
+                    />
+                  </div>
+                ))}
               </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Werkpunt / focuspunt
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={focusPoint}
+                  onChange={(e) => setFocusPoint(e.target.value)}
+                  placeholder="Bijv. Eerste balaanname voorwaarts onder druk"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Toelichting / observaties (optioneel)
+                </label>
+                <textarea
+                  rows={2}
+                  value={evalNotes}
+                  onChange={(e) => setEvalNotes(e.target.value)}
+                  placeholder="Korte feedback voor speler/ouders..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                />
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white font-bold text-sm transition"
+                >
+                  Evaluatie opslaan
+                </button>
+                {evalSavedMsg && (
+                  <span className="text-xs font-semibold text-emerald-600">
+                    Opgeslagen!
+                  </span>
+                )}
+              </div>
+            </form>
+
+            <div className="glass-card p-5 space-y-3">
+              <h3 className="font-bold text-sm">
+                Historiek ({activePlayer.evaluations.length})
+              </h3>
               {activePlayer.evaluations.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Nog geen evaluaties geregistreerd voor deze speler.
+                  Nog geen eerdere evaluaties geregistreerd.
                 </p>
               ) : (
-                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-                  {[...activePlayer.evaluations].reverse().map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs flex flex-col gap-1"
-                    >
-                      <div className="flex justify-between font-semibold">
-                        <span>{ev.date}</span>
-                        <span>
-                          T:{ev.technical} · Ta:{ev.tactical} · F:{ev.physical}{" "}
+                <div className="space-y-2.5">
+                  {[...activePlayer.evaluations].reverse().map((ev) => {
+                    const avg = (
+                      (ev.technical + ev.tactical + ev.physical + ev.mental) /
+                      4
+                    ).toFixed(1);
+                    return (
+                      <div
+                        key={ev.id}
+                        className="p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono text-slate-500">
+                            {ev.date}
+                          </span>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            Gem. {avg}/5
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Focus: {ev.focusPoint}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          T:{ev.technical} · Tac:{ev.tactical} · F:{ev.physical}{" "}
                           · M:{ev.mental}
-                        </span>
+                        </div>
+                        {ev.notes && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 italic">
+                            {ev.notes}
+                          </p>
+                        )}
                       </div>
-                      <div className="text-slate-500">{ev.focusPoint}</div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2200,72 +2331,78 @@ export function TrainerView({
 
       {/* TAB: MEDISCH & KINESITHERAPIE */}
       {tab === "medical" && (
-        <section className="space-y-4">
+        <section className="space-y-6">
           <div className="glass-card p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HeartPulse className="w-5 h-5 text-rose-500" />
-                <h2 className="font-bold">
-                  Medisch &amp; Return-to-Play ({team.name})
-                </h2>
+                <div>
+                  <h2 className="font-bold text-base">
+                    Actieve blessures &amp; Return-to-Play ({injuredPlayers.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Zet hier enkel coachingsrichtlijnen (geen medische diagnoses — GDPR).
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setTab("squad")}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Volledige selectie openen
-              </button>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-bold">
+                {healthyPlayers.length} / {players.length} fit
+              </span>
             </div>
 
             {injuredPlayers.length === 0 ? (
-              <p className="text-sm text-slate-500">
-                Geen actieve blessures gemeld binnen {team.name}.
+              <p className="text-xs text-slate-500">
+                Momenteel zijn alle spelers van {team.name} beschikbaar.
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {injuredPlayers.map((p) => (
-                  <div
-                    key={p.id}
-                    className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-sm">
-                          {formatJerseyPrefix(p.jerseyNumber)}
-                          {p.name} ({p.position})
+                {injuredPlayers.map((p) => {
+                  const primaryTeamName = getPrimaryTeamName(p);
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/40 dark:bg-rose-950/20 flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold text-sm text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {formatJerseyPrefix(p.jerseyNumber)}
+                            {p.name}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            ({p.position})
+                          </span>
+                          {primaryTeamName && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[9px] font-bold">
+                              Dubbel ({primaryTeamName})
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-rose-700 dark:text-rose-300 mt-1">
-                          {p.injuryNote ||
-                            "Gemarkeerd als geblesseerd op laatste sessie"}
-                        </div>
+                        <p className="text-xs text-rose-700 dark:text-rose-300">
+                          {p.injuryNote || "Blessure gemeld op laatste training"}
+                        </p>
                       </div>
-                      <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200 shrink-0">
-                        RTP-opvolging
-                      </span>
+                      {onSavePlayer && (
+                        <div className="flex flex-col gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRecovered(p)}
+                            className="px-2.5 py-1 rounded-lg bg-[#059669] hover:bg-emerald-600 text-white text-[11px] font-bold"
+                          >
+                            Fit melden
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditPlayerModal(p)}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                          >
+                            Bewerk
+                          </button>
+                        </div>
+                      )}
                     </div>
-
-                    {onSavePlayer && (
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/70 dark:border-rose-900/40">
-                        <button
-                          type="button"
-                          onClick={() => openEditPlayerModal(p)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-emerald-400"
-                        >
-                          <Pencil className="w-3 h-3" /> Notitie aanpassen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMarkRecovered(p)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                        >
-                          <CheckCircle2 className="w-3 h-3" /> Hersteld
-                          verklaren
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2273,21 +2410,21 @@ export function TrainerView({
           {onSavePlayer && healthyPlayers.length > 0 && (
             <form
               onSubmit={handleQuickAddInjury}
-              className="glass-card p-5 space-y-3"
+              className="glass-card p-6 space-y-3"
             >
-              <h3 className="font-bold text-sm">Nieuwe blessure registreren</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <h3 className="font-bold text-sm">Snelle blessuremelding</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <select
                   required
                   value={quickInjuryPlayerId}
                   onChange={(e) => setQuickInjuryPlayerId(e.target.value)}
-                  className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                 >
-                  <option value="">Kies een fitte speler...</option>
+                  <option value="">Kies fitte speler...</option>
                   {healthyPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {formatJerseyPrefix(p.jerseyNumber)}
-                      {p.name} ({p.position})
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -2295,12 +2432,12 @@ export function TrainerView({
                   type="text"
                   value={quickInjuryNote}
                   onChange={(e) => setQuickInjuryNote(e.target.value)}
-                  placeholder="Blessure & prognose (bijv. Verstuikte enkel · 2 weken rust)"
-                  className="sm:col-span-5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                  placeholder="Richtlijn voor trainer (bijv. aangepast trainen)"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
                 />
                 <button
                   type="submit"
-                  className="sm:col-span-3 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition"
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
                 >
                   Blessure melden
                 </button>
@@ -2334,6 +2471,14 @@ export function TrainerView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {isEditingDualPlayer && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                <strong>Dubbelspeler:</strong> hoofdploeg is{" "}
+                <strong>{editingPrimaryTeamName}</strong>. Bij opslaan blijft
+                de hoofdploeg behouden.
+              </div>
+            )}
 
             <form onSubmit={handlePlayerFormSubmit} className="space-y-3.5">
               <div>
@@ -2371,9 +2516,7 @@ export function TrainerView({
                   </label>
                   <select
                     value={pPosition}
-                    onChange={(e) =>
-                      setPPosition(e.target.value as PlayerPosition)
-                    }
+                    onChange={(e) => setPPosition(e.target.value as PlayerPosition)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   >
                     {POSITION_OPTIONS.map((opt) => (
@@ -2406,7 +2549,7 @@ export function TrainerView({
                   type="text"
                   value={pInjuryNote}
                   onChange={(e) => setPInjuryNote(e.target.value)}
-                  placeholder="Bijv. Hamstring verrekking · terug verwacht 15/01"
+                  placeholder="Bijv. Aangepast trainen · terug verwacht 15/01"
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
                 />
               </div>
@@ -2422,7 +2565,41 @@ export function TrainerView({
               </label>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                {editingPlayerId && onDeletePlayer ? (
+                {editingPlayerId && isEditingDualPlayer ? (
+                  onRemovePlayerFromTeam ? (
+                    confirmUnlinkPlayer ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleConfirmUnlinkPlayer}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                        >
+                          Bevestig loskoppelen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmUnlinkPlayer(false)}
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                        >
+                          Annuleer
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUnlinkPlayer(true)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" /> Koppel los van{" "}
+                        {team.name}
+                      </button>
+                    )
+                  ) : (
+                    <span className="text-[11px] text-slate-400">
+                      Verwijderen via hoofdploeg
+                    </span>
+                  )
+                ) : editingPlayerId && onDeletePlayer ? (
                   confirmDeletePlayer ? (
                     <div className="flex items-center gap-1.5">
                       <button
