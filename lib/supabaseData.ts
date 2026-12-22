@@ -17,8 +17,9 @@ import type {
 
 // Komt overeen met Postgres CHECK-constraint players_availability_status_check:
 // ('available', 'modified', 'unavailable')
-const AVAILABILITY_FIT = "available";
-const AVAILABILITY_INJURED = "unavailable";
+const AVAILABILITY_FIT = "available" as const;
+const AVAILABILITY_MODIFIED = "modified" as const;
+const AVAILABILITY_INJURED = "unavailable" as const;
 
 export const TRAINING_ATTACHMENTS_BUCKET = "training-attachments";
 export const MAX_TRAINING_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -34,6 +35,57 @@ const ALLOWED_ATTACHMENT_MIME_BY_EXT: Record<string, string> = {
 };
 
 const ALLOWED_ATTACHMENT_MIMES = new Set(Object.values(ALLOWED_ATTACHMENT_MIME_BY_EXT));
+
+// Komt overeen met Postgres CHECK-constraint medical_cases_phase_check:
+// ('acute', 'rehab', 'rtp', 'cleared')
+export type MedicalPhase = "acute" | "rehab" | "rtp" | "cleared";
+
+export interface MedicalCaseRecord {
+  id: string;
+  clubId: string;
+  playerId: string;
+  reportedDate: string;
+  expectedReturnDate: string | null;
+  phase: MedicalPhase;
+  diagnosisPrivate: string | null;
+  coachGuidance: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MedicalPlayerSummary {
+  id: string;
+  teamId: AgeGroup;
+  teamUuid: string;
+  teamName: string;
+  name: string;
+  jerseyNumber: number;
+  position: PlayerPosition;
+  availabilityStatus: "available" | "modified" | "unavailable";
+  availabilityNote: string | null;
+}
+
+export interface MedicalWorkspaceData {
+  players: MedicalPlayerSummary[];
+  cases: MedicalCaseRecord[];
+}
+
+export interface SaveMedicalCaseInput {
+  id?: string;
+  playerId: string;
+  reportedDate: string;
+  expectedReturnDate?: string | null;
+  phase: MedicalPhase;
+  diagnosisPrivate?: string | null;
+  coachGuidance?: string | null;
+  syncAvailability?: boolean;
+}
+
+export interface MedicalMutationResult {
+  availabilitySynced: boolean;
+  warning?: string;
+}
 
 export interface TeamMapping {
   uuidByAgeGroup: Partial<Record<AgeGroup, string>>;
@@ -193,6 +245,20 @@ interface DbEvaluationRow {
   created_at: string;
 }
 
+interface DbMedicalCaseRow {
+  id: string;
+  club_id: string;
+  player_id: string;
+  reported_date: string;
+  expected_return_date: string | null;
+  phase: string;
+  diagnosis_private: string | null;
+  coach_guidance: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export function parseAgeGroup(value?: string | null): AgeGroup | undefined {
   if (!value) return undefined;
   const upper = value.trim().toUpperCase();
@@ -215,6 +281,31 @@ function normalizeAttendanceStatus(value: string): AttendanceStatus {
     return value;
   }
   return "present";
+}
+
+function normalizeMedicalPhase(value: string): MedicalPhase {
+  const lower = value.trim().toLowerCase();
+  if (lower === "acute" || lower === "rehab" || lower === "rtp" || lower === "cleared") {
+    return lower;
+  }
+  return "rehab";
+}
+
+function normalizeAvailabilityStatus(
+  value?: string | null
+): "available" | "modified" | "unavailable" {
+  const lower = (value ?? "").trim().toLowerCase();
+  if (lower === "modified") return "modified";
+  if (lower === "unavailable" || lower === "injured") return "unavailable";
+  return "available";
+}
+
+function phaseToAvailabilityStatus(
+  phase: MedicalPhase
+): "available" | "modified" | "unavailable" {
+  if (phase === "cleared") return AVAILABILITY_FIT;
+  if (phase === "rtp") return AVAILABILITY_MODIFIED;
+  return AVAILABILITY_INJURED;
 }
 
 function isUuid(value: string): boolean {
@@ -708,6 +799,224 @@ export async function loadAcademyData(
     teamMapping,
     themeMapping,
   };
+}
+
+// ============================================================================
+// MEDISCH & KINESITHERAPIE (medical_cases) — uitsluitend voor club_admin & medical
+// ============================================================================
+
+export async function loadMedicalCases(
+  supabase: SupabaseClient,
+  clubId: string
+): Promise<MedicalCaseRecord[]> {
+  const { data, error } = await supabase
+    .from("medical_cases")
+    .select(
+      "id, club_id, player_id, reported_date, expected_return_date, phase, diagnosis_private, coach_guidance, created_by, created_at, updated_at"
+    )
+    .eq("club_id", clubId)
+    .order("updated_at", { ascending: false });
+
+  if (error) {
+    throw new Error(`Medische dossiers laden mislukt: ${error.message}`);
+  }
+
+  return ((data ?? []) as DbMedicalCaseRow[]).map((row) => ({
+    id: row.id,
+    clubId: row.club_id,
+    playerId: row.player_id,
+    reportedDate: row.reported_date,
+    expectedReturnDate: row.expected_return_date ?? null,
+    phase: normalizeMedicalPhase(row.phase),
+    diagnosisPrivate: row.diagnosis_private ?? null,
+    coachGuidance: row.coach_guidance ?? null,
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }));
+}
+
+export async function loadMedicalWorkspaceData(
+  supabase: SupabaseClient,
+  clubId: string
+): Promise<MedicalWorkspaceData> {
+  const [teamsRes, playersRes, cases] = await Promise.all([
+    supabase
+      .from("teams")
+      .select("id, age_group, name")
+      .eq("club_id", clubId)
+      .order("age_group", { ascending: true }),
+    supabase
+      .from("players")
+      .select(
+        "id, team_id, full_name, jersey_number, position, availability_status, availability_note"
+      )
+      .eq("club_id", clubId)
+      .order("jersey_number", { ascending: true }),
+    loadMedicalCases(supabase, clubId),
+  ]);
+
+  if (teamsRes.error) {
+    throw new Error(`Ploegen laden mislukt: ${teamsRes.error.message}`);
+  }
+  if (playersRes.error) {
+    throw new Error(`Spelers laden mislukt: ${playersRes.error.message}`);
+  }
+
+  const teamByUuid = new Map<string, { ageGroup: AgeGroup; name: string }>();
+  for (const row of (teamsRes.data ?? []) as Array<{
+    id: string;
+    age_group: string;
+    name: string;
+  }>) {
+    const group = parseAgeGroup(row.age_group) ?? parseAgeGroup(row.name);
+    if (!group) continue;
+    teamByUuid.set(row.id, { ageGroup: group, name: row.name });
+  }
+
+  const players: MedicalPlayerSummary[] = [];
+  for (const row of (playersRes.data ?? []) as Array<{
+    id: string;
+    team_id: string;
+    full_name: string;
+    jersey_number: number | null;
+    position: string;
+    availability_status: string;
+    availability_note: string | null;
+  }>) {
+    const team = teamByUuid.get(row.team_id);
+    if (!team) continue;
+    players.push({
+      id: row.id,
+      teamId: team.ageGroup,
+      teamUuid: row.team_id,
+      teamName: team.name,
+      name: row.full_name,
+      jerseyNumber: Number(row.jersey_number ?? 0),
+      position: normalizePosition(row.position),
+      availabilityStatus: normalizeAvailabilityStatus(row.availability_status),
+      availabilityNote: row.availability_note ?? null,
+    });
+  }
+
+  const ageOrder: Record<AgeGroup, number> = { U13: 1, U15: 2, U17: 3 };
+  players.sort(
+    (a, b) => ageOrder[a.teamId] - ageOrder[b.teamId] || a.jerseyNumber - b.jerseyNumber
+  );
+
+  return { players, cases };
+}
+
+export async function saveMedicalCaseInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  userId: string,
+  input: SaveMedicalCaseInput
+): Promise<MedicalMutationResult> {
+  const cleanReportedDate = input.reportedDate.trim() || new Date().toISOString().slice(0, 10);
+  const cleanExpectedReturn = input.expectedReturnDate?.trim() || null;
+  const cleanDiagnosis = input.diagnosisPrivate?.trim() || null;
+  const cleanGuidance = input.coachGuidance?.trim() || null;
+  const nowIso = new Date().toISOString();
+
+  if (input.id) {
+    const { data, error } = await supabase
+      .from("medical_cases")
+      .update({
+        player_id: input.playerId,
+        reported_date: cleanReportedDate,
+        expected_return_date: cleanExpectedReturn,
+        phase: input.phase,
+        diagnosis_private: cleanDiagnosis,
+        coach_guidance: cleanGuidance,
+        updated_at: nowIso,
+      })
+      .eq("id", input.id)
+      .eq("club_id", clubId)
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      throw new Error(
+        `Medisch dossier bijwerken mislukt: ${error?.message ?? "geen schrijfrechten op dit dossier"}`
+      );
+    }
+  } else {
+    const { data, error } = await supabase
+      .from("medical_cases")
+      .insert({
+        club_id: clubId,
+        player_id: input.playerId,
+        reported_date: cleanReportedDate,
+        expected_return_date: cleanExpectedReturn,
+        phase: input.phase,
+        diagnosis_private: cleanDiagnosis,
+        coach_guidance: cleanGuidance,
+        created_by: userId,
+        updated_at: nowIso,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      throw new Error(
+        `Medisch dossier aanmaken mislukt: ${error?.message ?? "geen schrijfrechten"}`
+      );
+    }
+  }
+
+  if (!input.syncAvailability) {
+    return { availabilitySynced: false };
+  }
+
+  // GDPR: schrijf UITSLUITEND coach_guidance (nooit diagnosis_private!) naar players
+  const nextStatus = phaseToAvailabilityStatus(input.phase);
+  const nextSafeNote =
+    input.phase === "cleared"
+      ? null
+      : cleanGuidance ||
+        (input.phase === "rtp"
+          ? "Aangepaste belasting (RTP-opvolging)"
+          : "Niet beschikbaar (medische opvolging)");
+
+  const { data: updatedPlayers, error: playerErr } = await supabase
+    .from("players")
+    .update({
+      availability_status: nextStatus,
+      availability_note: nextSafeNote,
+    })
+    .eq("id", input.playerId)
+    .eq("club_id", clubId)
+    .select("id");
+
+  if (playerErr || !updatedPlayers || updatedPlayers.length === 0) {
+    return {
+      availabilitySynced: false,
+      warning:
+        "Het medisch dossier is opgeslagen, maar de beschikbaarheidsstatus op de spelerskaart kon niet automatisch worden bijgewerkt (controleer eventueel de rechten van je account).",
+    };
+  }
+
+  return { availabilitySynced: true };
+}
+
+export async function deleteMedicalCaseInDb(
+  supabase: SupabaseClient,
+  clubId: string,
+  caseId: string
+): Promise<void> {
+  const { data, error } = await supabase
+    .from("medical_cases")
+    .delete()
+    .eq("id", caseId)
+    .eq("club_id", clubId)
+    .select("id");
+
+  if (error || !data || data.length === 0) {
+    throw new Error(
+      `Medisch dossier verwijderen mislukt: ${error?.message ?? "dossier niet gevonden of geen rechten"}`
+    );
+  }
 }
 
 export async function savePlayerInDb(

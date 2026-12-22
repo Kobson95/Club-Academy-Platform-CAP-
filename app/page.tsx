@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { LoginScreen } from "@/components/LoginScreen";
+import { MedicalPanel } from "@/components/MedicalPanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   MatchUpdatePayload,
@@ -33,12 +34,18 @@ import {
   addEvaluationInDb,
   createTrainingInDb,
   deleteMatchInDb,
+  deleteMedicalCaseInDb,
   deletePlayerInDb,
   deleteTrainingInDb,
   getTrainingAttachmentSignedUrl,
   loadAcademyData,
+  loadMedicalWorkspaceData,
   logMatchInDb,
+  MedicalMutationResult,
+  MedicalWorkspaceData,
   parseAgeGroup,
+  saveMedicalCaseInDb,
+  SaveMedicalCaseInput,
   savePlayerInDb,
   TeamMapping,
   ThemeMapping,
@@ -75,6 +82,11 @@ interface SessionContext {
   dbRole: DbRole;
 }
 
+const EMPTY_MEDICAL_WORKSPACE: MedicalWorkspaceData = {
+  players: [],
+  cases: [],
+};
+
 function getInitials(name: string): string {
   return name
     .split(" ")
@@ -99,6 +111,8 @@ function defaultTitleForRole(role: DbRole): string {
 
 export default function HomePage() {
   const [state, setState] = useState<AcademyState | null>(null);
+  const [medicalWorkspace, setMedicalWorkspace] =
+    useState<MedicalWorkspaceData>(EMPTY_MEDICAL_WORKSPACE);
   const [teamMapping, setTeamMapping] = useState<TeamMapping>({
     uuidByAgeGroup: {},
     ageGroupByUuid: {},
@@ -118,27 +132,64 @@ export default function HomePage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const loadedUserIdRef = useRef<string | null>(null);
+  const dbRoleRef = useRef<DbRole | null>(null);
 
-  const refreshClubData = useCallback(async (clubId: string) => {
+  const refreshMedicalData = useCallback(async (clubId: string) => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
 
     setDataLoading(true);
     setDbError(null);
     try {
-      const loaded = await loadAcademyData(supabase, clubId);
-      setState(loaded.state);
-      setTeamMapping(loaded.teamMapping);
-      setThemeMapping(loaded.themeMapping);
+      const workspace = await loadMedicalWorkspaceData(supabase, clubId);
+      setMedicalWorkspace(workspace);
       setSyncStatus("idle");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Fout bij laden van clubdata.";
+      const msg =
+        err instanceof Error ? err.message : "Fout bij laden van medische dossiers.";
       setDbError(msg);
       setSyncStatus("error");
     } finally {
       setDataLoading(false);
     }
   }, []);
+
+  const refreshClubData = useCallback(
+    async (clubId: string, includeMedical?: boolean) => {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) return;
+
+      const shouldLoadMedical = includeMedical ?? dbRoleRef.current === "club_admin";
+      setDataLoading(true);
+      setDbError(null);
+      try {
+        if (shouldLoadMedical) {
+          const [loaded, workspace] = await Promise.all([
+            loadAcademyData(supabase, clubId),
+            loadMedicalWorkspaceData(supabase, clubId),
+          ]);
+          setState(loaded.state);
+          setTeamMapping(loaded.teamMapping);
+          setThemeMapping(loaded.themeMapping);
+          setMedicalWorkspace(workspace);
+        } else {
+          const loaded = await loadAcademyData(supabase, clubId);
+          setState(loaded.state);
+          setTeamMapping(loaded.teamMapping);
+          setThemeMapping(loaded.themeMapping);
+          setMedicalWorkspace(EMPTY_MEDICAL_WORKSPACE);
+        }
+        setSyncStatus("idle");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Fout bij laden van clubdata.";
+        setDbError(msg);
+        setSyncStatus("error");
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    []
+  );
 
   const loadUserContext = useCallback(
     async (userId: string, fallbackEmail?: string | null) => {
@@ -175,6 +226,7 @@ export default function HomePage() {
           setSessionCtx(null);
           setAuthError(`Kon clublidmaatschap niet ophalen: ${memberError.message}`);
           loadedUserIdRef.current = null;
+          dbRoleRef.current = null;
           return;
         }
 
@@ -185,6 +237,7 @@ export default function HomePage() {
             "Je account is geldig, maar nog niet gekoppeld aan een actieve club in CAP."
           );
           loadedUserIdRef.current = null;
+          dbRoleRef.current = null;
           return;
         }
 
@@ -202,8 +255,11 @@ export default function HomePage() {
           profile?.full_name ||
           (fallbackEmail ? fallbackEmail.split("@")[0] : "Gebruiker");
 
+        // Aparte, GDPR-minimale werkruimte voor medische staf (laadt geen trainingen/POP/wedstrijden)
         if (dbRole === "medical") {
           loadedUserIdRef.current = userId;
+          dbRoleRef.current = "medical";
+          setState(null);
           setSessionCtx({
             user: {
               id: userId,
@@ -216,9 +272,8 @@ export default function HomePage() {
             clubName,
             dbRole,
           });
-          setBlockedMessage(
-            "Je bent aangemeld met een medisch account. Het aparte kinescherm (medical_cases) wordt in Stap 5 gekoppeld."
-          );
+          setSection("medical");
+          await refreshMedicalData(clubId);
           return;
         }
 
@@ -247,6 +302,7 @@ export default function HomePage() {
 
           if (!assignedTeamId) {
             loadedUserIdRef.current = userId;
+            dbRoleRef.current = dbRole;
             setSessionCtx({
               user: {
                 id: userId,
@@ -268,6 +324,7 @@ export default function HomePage() {
 
         const appRole: UserAccount["role"] = dbRole === "trainer" ? "trainer" : "tvjo";
         loadedUserIdRef.current = userId;
+        dbRoleRef.current = dbRole;
         setSessionCtx({
           user: {
             id: userId,
@@ -283,12 +340,12 @@ export default function HomePage() {
         });
         setSection(appRole === "tvjo" ? "dashboard" : "attendance");
 
-        await refreshClubData(clubId);
+        await refreshClubData(clubId, dbRole === "club_admin");
       } finally {
         setAuthChecking(false);
       }
     },
-    [refreshClubData]
+    [refreshClubData, refreshMedicalData]
   );
 
   useEffect(() => {
@@ -321,8 +378,10 @@ export default function HomePage() {
       if (!mounted) return;
       if (event === "SIGNED_OUT" || !session?.user) {
         loadedUserIdRef.current = null;
+        dbRoleRef.current = null;
         setSessionCtx(null);
         setState(null);
+        setMedicalWorkspace(EMPTY_MEDICAL_WORKSPACE);
         setBlockedMessage(null);
         setDbError(null);
         setAuthChecking(false);
@@ -347,6 +406,8 @@ export default function HomePage() {
   }, [dark]);
 
   const user = sessionCtx?.user ?? null;
+  const canAccessMedicalCases =
+    sessionCtx?.dbRole === "club_admin" || sessionCtx?.dbRole === "medical";
 
   const scopedPlayers = useMemo(() => {
     if (!state || !user) return [];
@@ -366,6 +427,20 @@ export default function HomePage() {
     return scopedPlayers.filter((p) => Boolean(p.injuryNote)).length;
   }, [scopedPlayers]);
 
+  const medicalBadgeCount = useMemo(() => {
+    if (canAccessMedicalCases) {
+      const playerIds = new Set<string>();
+      for (const c of medicalWorkspace.cases) {
+        if (c.phase !== "cleared") playerIds.add(c.playerId);
+      }
+      for (const p of medicalWorkspace.players) {
+        if (p.availabilityStatus !== "available") playerIds.add(p.id);
+      }
+      return playerIds.size;
+    }
+    return scopedInjuryCount;
+  }, [canAccessMedicalCases, medicalWorkspace, scopedInjuryCount]);
+
   const runDbMutation = useCallback(
     async (action: () => Promise<void>, rethrow = false) => {
       if (!sessionCtx) return;
@@ -384,6 +459,59 @@ export default function HomePage() {
     },
     [refreshClubData, sessionCtx]
   );
+
+  const handleSaveMedicalCase = async (
+    input: SaveMedicalCaseInput
+  ): Promise<MedicalMutationResult> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) {
+      throw new Error("Geen actieve Supabase-sessie gevonden. Vernieuw de pagina.");
+    }
+    setSyncStatus("saving");
+    setDbError(null);
+    try {
+      const result = await saveMedicalCaseInDb(
+        supabase,
+        sessionCtx.clubId,
+        sessionCtx.user.id,
+        input
+      );
+      if (sessionCtx.dbRole === "medical") {
+        await refreshMedicalData(sessionCtx.clubId);
+      } else {
+        await refreshClubData(sessionCtx.clubId, true);
+      }
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Medisch dossier opslaan mislukt.";
+      setDbError(msg);
+      setSyncStatus("error");
+      throw err;
+    }
+  };
+
+  const handleDeleteMedicalCase = async (caseId: string): Promise<void> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !sessionCtx) {
+      throw new Error("Geen actieve Supabase-sessie gevonden. Vernieuw de pagina.");
+    }
+    setSyncStatus("saving");
+    setDbError(null);
+    try {
+      await deleteMedicalCaseInDb(supabase, sessionCtx.clubId, caseId);
+      if (sessionCtx.dbRole === "medical") {
+        await refreshMedicalData(sessionCtx.clubId);
+      } else {
+        await refreshClubData(sessionCtx.clubId, true);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Medisch dossier verwijderen mislukt.";
+      setDbError(msg);
+      setSyncStatus("error");
+      throw err;
+    }
+  };
 
   const handleAttendanceChange = (
     trainingId: string,
@@ -410,8 +538,12 @@ export default function HomePage() {
       rpe,
       teamUuid
     )
-      .then(() => {
-        setSyncStatus("idle");
+      .then(async () => {
+        if (sessionCtx.dbRole === "club_admin") {
+          await refreshMedicalData(sessionCtx.clubId);
+        } else {
+          setSyncStatus("idle");
+        }
       })
       .catch(async (err: unknown) => {
         const msg = err instanceof Error ? err.message : "Aanwezigheid opslaan mislukt.";
@@ -570,14 +702,25 @@ export default function HomePage() {
     setMobileMenuOpen(false);
   };
 
+  const handleRefreshClick = () => {
+    if (!sessionCtx) return;
+    if (sessionCtx.dbRole === "medical") {
+      void refreshMedicalData(sessionCtx.clubId);
+    } else {
+      void refreshClubData(sessionCtx.clubId);
+    }
+  };
+
   const handleLogout = async () => {
     const supabase = getSupabaseBrowserClient();
     if (supabase) {
       await supabase.auth.signOut();
     }
     loadedUserIdRef.current = null;
+    dbRoleRef.current = null;
     setSessionCtx(null);
     setState(null);
+    setMedicalWorkspace(EMPTY_MEDICAL_WORKSPACE);
     setBlockedMessage(null);
     setAuthError(null);
     setDbError(null);
@@ -642,39 +785,50 @@ export default function HomePage() {
     icon: typeof LayoutDashboard;
     badge?: number;
     badgeTone?: "neutral" | "danger";
-  }> = [
-    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    {
-      id: "squad",
-      label: "Selectie & Spelers",
-      icon: Users,
-      badge: scopedPlayers.length,
-      badgeTone: "neutral",
-    },
-    { id: "attendance", label: "Aanwezigheid & RPE", icon: Calendar },
-    {
-      id: "trainings",
-      label: "Trainingsplanner & VV",
-      icon: BookOpen,
-      badge: scopedTrainings.length,
-      badgeTone: "neutral",
-    },
-    { id: "match", label: "Wedstrijden & Minuten", icon: Trophy },
-    {
-      id: "pop",
-      label: user.role === "tvjo" ? "Talenten & Doorstroom" : "POP Evaluaties",
-      icon: ClipboardCheck,
-      badge: scopedPlayers.length,
-      badgeTone: "neutral",
-    },
-    {
-      id: "medical",
-      label: "Medisch & Kine",
-      icon: HeartPulse,
-      badge: scopedInjuryCount,
-      badgeTone: scopedInjuryCount > 0 ? "danger" : "neutral",
-    },
-  ];
+  }> =
+    sessionCtx.dbRole === "medical"
+      ? [
+          {
+            id: "medical",
+            label: "Medisch & Kine",
+            icon: HeartPulse,
+            badge: medicalBadgeCount,
+            badgeTone: medicalBadgeCount > 0 ? "danger" : "neutral",
+          },
+        ]
+      : [
+          { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+          {
+            id: "squad",
+            label: "Selectie & Spelers",
+            icon: Users,
+            badge: scopedPlayers.length,
+            badgeTone: "neutral",
+          },
+          { id: "attendance", label: "Aanwezigheid & RPE", icon: Calendar },
+          {
+            id: "trainings",
+            label: "Trainingsplanner & VV",
+            icon: BookOpen,
+            badge: scopedTrainings.length,
+            badgeTone: "neutral",
+          },
+          { id: "match", label: "Wedstrijden & Minuten", icon: Trophy },
+          {
+            id: "pop",
+            label: user.role === "tvjo" ? "Talenten & Doorstroom" : "POP Evaluaties",
+            icon: ClipboardCheck,
+            badge: scopedPlayers.length,
+            badgeTone: "neutral",
+          },
+          {
+            id: "medical",
+            label: "Medisch & Kine",
+            icon: HeartPulse,
+            badge: medicalBadgeCount,
+            badgeTone: medicalBadgeCount > 0 ? "danger" : "neutral",
+          },
+        ];
 
   const sidebarContent = (
     <>
@@ -707,15 +861,28 @@ export default function HomePage() {
         {/* Team / Club context */}
         <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800/70">
           <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-wide">
-            {user.role === "tvjo" ? "Overzicht" : "Huidig Team"}
+            {sessionCtx.dbRole === "medical"
+              ? "Medische werkruimte"
+              : user.role === "tvjo"
+              ? "Overzicht"
+              : "Huidig Team"}
           </div>
           <div className="text-xs font-bold text-white mt-0.5">
-            {user.role === "tvjo"
+            {sessionCtx.dbRole === "medical"
+              ? "Kine & Return-to-Play"
+              : user.role === "tvjo"
               ? "Clubbrede Opleiding"
               : `${user.teamId} · ${scopedPlayers.length} Spelers`}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-            {user.name} · {user.role === "tvjo" ? "TVJO" : "Trainer"}
+            {user.name} ·{" "}
+            {sessionCtx.dbRole === "medical"
+              ? "Medisch"
+              : sessionCtx.dbRole === "club_admin"
+              ? "Clubbeheerder / TVJO"
+              : user.role === "tvjo"
+              ? "TVJO"
+              : "Trainer"}
           </div>
         </div>
 
@@ -804,7 +971,7 @@ export default function HomePage() {
           <ThemeToggle dark={dark} onToggle={() => setDark((d) => !d)} />
           <button
             type="button"
-            onClick={() => void refreshClubData(sessionCtx.clubId)}
+            onClick={handleRefreshClick}
             title="Herlaad clubdata uit Supabase"
             className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
@@ -882,7 +1049,18 @@ export default function HomePage() {
           </div>
         )}
 
-        {!state ? (
+        {sessionCtx.dbRole === "medical" ? (
+          <MedicalPanel
+            clubName={sessionCtx.clubName}
+            roleLabel={user.title}
+            players={medicalWorkspace.players}
+            cases={medicalWorkspace.cases}
+            onSaveCase={handleSaveMedicalCase}
+            onDeleteCase={handleDeleteMedicalCase}
+            onRefresh={() => refreshMedicalData(sessionCtx.clubId)}
+            loading={dataLoading}
+          />
+        ) : !state ? (
           <div className="glass-card p-10 flex items-center justify-center gap-2 text-sm text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
             <span>Clubdata ophalen uit Supabase...</span>
@@ -906,6 +1084,17 @@ export default function HomePage() {
               <RefreshCw className="w-3.5 h-3.5" /> Opnieuw laden
             </button>
           </div>
+        ) : sessionCtx.dbRole === "club_admin" && section === "medical" ? (
+          <MedicalPanel
+            clubName={sessionCtx.clubName}
+            roleLabel={user.title}
+            players={medicalWorkspace.players}
+            cases={medicalWorkspace.cases}
+            onSaveCase={handleSaveMedicalCase}
+            onDeleteCase={handleDeleteMedicalCase}
+            onRefresh={() => refreshClubData(sessionCtx.clubId, true)}
+            loading={dataLoading}
+          />
         ) : user.role === "tvjo" &&
           (section === "dashboard" || section === "pop" || section === "medical") ? (
           <TvjoView state={state} section={section} onNavigate={handleSelectSection} />
