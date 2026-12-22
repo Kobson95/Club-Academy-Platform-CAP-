@@ -494,7 +494,7 @@ export function TrainerView({
     setEditingMatchId(match.id);
     setMDate(match.date);
     setMOpponent(match.opponent);
-    setMIsHome(match.isHome);
+    setMIsHome(match.isHome ?? true);
     setMScoreFor(match.scoreFor);
     setMScoreAgainst(match.scoreAgainst);
     setConfirmDeleteMatchId(null);
@@ -1810,6 +1810,11 @@ export function TrainerView({
             ) : (
               <div className="space-y-2.5">
                 {teamMatches.map((m) => {
+                  const isHome = m.isHome ?? true;
+                  const matchDuration =
+                    m.durationMinutes ??
+                    m.durationMin ??
+                    team.seasonMinutesPerMatch;
                   const outcome =
                     m.scoreFor > m.scoreAgainst
                       ? {
@@ -1937,7 +1942,7 @@ export function TrainerView({
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2 text-sm">
                                 <span className="font-bold text-slate-900 dark:text-white">
-                                  {m.isHome
+                                  {isHome
                                     ? `${team.name} – ${m.opponent}`
                                     : `${m.opponent} – ${team.name}`}
                                 </span>
@@ -1945,13 +1950,13 @@ export function TrainerView({
                                   {m.scoreFor} - {m.scoreAgainst}
                                 </span>
                                 <span className="text-[11px] text-slate-500 font-medium">
-                                  {m.isHome ? "Thuis" : "Uit"}
+                                  {isHome ? "Thuis" : "Uit"}
                                 </span>
                               </div>
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
                                 <span className="inline-flex items-center gap-1">
                                   <Calendar className="w-3 h-3" /> {m.date} ·{" "}
-                                  {m.durationMinutes} min
+                                  {matchDuration} min
                                 </span>
                                 {scorers.length > 0 && (
                                   <span>Goals: {scorers.join(", ")}</span>

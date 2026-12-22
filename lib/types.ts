@@ -85,11 +85,20 @@ export interface TrainingSession {
   attachment?: TrainingAttachment;
 }
 
+export interface MatchPlayerStat {
+  playerId: string;
+  starter: boolean;
+  minutes: number;
+  goals: number;
+  assists: number;
+}
+
 export interface MatchRecord {
   id: string;
   teamId: AgeGroup;
   date: string;
   opponent: string;
+  isHome?: boolean;
   scoreFor: number;
   scoreAgainst: number;
   durationMinutes?: number;
@@ -100,6 +109,7 @@ export interface MatchRecord {
   goalScorerIds?: string[];
   assistProviderIds?: string[];
   minutesByPlayer?: Record<string, number>;
+  stats?: MatchPlayerStat[];
 }
 
 export interface Team {
