@@ -219,7 +219,7 @@ export function addTrainingSession(
     attachment: input.attachment,
     records: teamPlayers.map((p) => ({
       playerId: p.id,
-      status: p.injuryNote ? "injury" : "present",
+      status: (p.injuryNote ? "injury" : "present") as AttendanceStatus,
       rpe: p.injuryNote ? 2 : 6,
     })),
   };
@@ -238,6 +238,11 @@ export function addTrainingSession(
 export function exportTrainingSheet(session: TrainingSession, coachName: string): void {
   if (typeof window === "undefined") return;
   const themes = RBFA_THEMES.filter((t) => session.themeIds.includes(t.id));
+  const attachmentLabel = session.attachment
+    ? session.attachment.name ||
+      (session.attachment as TrainingAttachment & { fileName?: string }).fileName ||
+      "Bijlage"
+    : "";
 
   const html = `<!DOCTYPE html>
 <html lang="nl">
@@ -287,7 +292,7 @@ export function exportTrainingSheet(session: TrainingSession, coachName: string)
 
   ${
     session.attachment
-      ? `<p class="muted"><strong>Bijlage gekoppeld:</strong> ${session.attachment.fileName}</p>`
+      ? `<p class="muted"><strong>Bijlage gekoppeld:</strong> ${attachmentLabel}</p>`
       : ""
   }
 </body>

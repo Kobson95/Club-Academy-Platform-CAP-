@@ -52,8 +52,10 @@ export interface AttendanceRecord {
 }
 
 export interface TrainingAttachment {
-  name: string;
-  dataUrl: string;
+  name?: string;
+  dataUrl?: string;
+  fileName?: string;
+  fileType?: string;
   type?: string;
   mimeType?: string;
   size?: number;
